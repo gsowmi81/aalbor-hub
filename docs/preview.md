@@ -1,5 +1,8 @@
 # The preview copy of the hub
 
+> **Deleted 27 Nov 2026** (George): the `aalbor-hub-preview` web service and the `aalbor-hub-preview-db` database were
+> removed on Render. Everything below is kept for setting one up again; "What exists" describes what was there.
+
 A second copy of the hub on Render, running the `claude/cool-ptolemy-ojevwz` branch, so George can try the
 new screens over a weekend while the team keeps using the real hub (George, 7 Nov 2026). Same code, its own
 database, its own address. When the branch is merged to `main`, the real hub gets everything and the preview

@@ -25,7 +25,7 @@ export async function exportWorkbook(): Promise<Buffer> {
 
   const steps = (await pool.query(
     `select s.*, j.job_number, j.client_name, p.name as done_by_name from steps s join jobs j on j.id = s.job_id
-     left join people p on p.id = s.done_by order by j.client_name, s.sort, s.id`)).rows;
+     left join people p on p.id = s.done_by where not s.not_needed order by j.client_name, s.sort, s.id`)).rows;
   const ss = wb.addWorksheet('Steps');
   ss.columns = [
     { header: 'Job number', key: 'job_number', width: 12 }, { header: 'Client', key: 'client_name', width: 28 },

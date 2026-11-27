@@ -10,6 +10,6 @@
 8. **Delivery.** The factory ticks it.
 9. **Install.** The installer logs each day on the site page and marks it finished from their side. The site manager inspects and ticks **Install cabinets** done with the two answers and photos: that is the completion.
 10. **Stone.** Stone measure, then stone install, each the next working day or later.
-11. **Complete.** Christine sets the status to Complete on the job's Details. It leaves the Board and Pipeline; History keeps everything.
+11. **Complete.** Once every step is done and no rework is open, the job's Steps offer **Mark complete** (or set Status on Details). It leaves the Board and Pipeline; History keeps everything.
 
 Where a date slips, see [Moving dates](/help/moving-dates). Where something goes wrong, [Flags](/help/flags) and [Rework](/help/rework-flow).

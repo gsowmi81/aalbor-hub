@@ -45,7 +45,10 @@ async function req(method: string, path: string, who?: string, body?: Record<str
   if (who) headers.Cookie = `hub_session=${tokens[who]}`;
   if (body) headers['Content-Type'] = 'application/x-www-form-urlencoded';
   const res = await fetch(base + path, { method, headers, body: body ? new URLSearchParams(body).toString() : undefined, redirect: 'manual' });
-  return { status: res.status, location: res.headers.get('location'), text: await res.text(), type: res.headers.get('content-type') };
+  const set = res.headers.getSetCookie?.() ?? [];
+  const f = set.find((c) => c.startsWith('hub_flash='));
+  const flash = f ? decodeURIComponent(f.slice('hub_flash='.length).split(';')[0]) : null;
+  return { status: res.status, location: res.headers.get('location'), text: await res.text(), type: res.headers.get('content-type'), flash };
 }
 const one = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows[0];
 
@@ -192,11 +195,16 @@ describe('Editors', () => {
 });
 
 describe('rework', () => {
-  it('is raised by a Doer and closed by an Editor', async () => {
+  it('is raised and closed by an Editor; a Doer flags a problem instead (George, 27 Nov 2026)', async () => {
     const job = await one(`select id from jobs where client_name = 'Malcolm Patch'`);
-    await req('POST', '/rework', 'Phil', { job_id: String(job.id), cause: 'factory', note: 'Door chipped in the factory' });
+    expect((await req('POST', '/rework', 'Phil', { job_id: String(job.id), cause: 'factory', note: 'Doer tries' })).status).toBe(403);
+    expect(await one(`select 1 from rework where note = 'Doer tries'`)).toBeUndefined();
+    const doersJob = await req('GET', `/jobs/${job.id}`, 'Phil');
+    expect(doersJob.text).not.toContain('action="/rework"');
+    expect(doersJob.text).toContain('Flag a problem');
+    await req('POST', '/rework', 'Christine', { job_id: String(job.id), cause: 'factory', note: 'Door chipped in the factory' });
     const rw = await one(`select id, raised_by from rework where note = 'Door chipped in the factory'`);
-    expect(rw.raised_by).toBe(ids.Phil);
+    expect(rw.raised_by).toBe(ids.Christine);
     expect((await req('POST', `/rework/${rw.id}/close`, 'Phil', { extra_hours: '2', extra_material_cost: '80', cause: 'factory' })).status).toBe(403);
     await req('POST', `/rework/${rw.id}/close`, 'George', { extra_hours: '2.5', extra_material_cost: '80', cause: 'factory' });
     expect(await one('select extra_hours, extra_material_cost from rework where id = $1', [rw.id])).toEqual({ extra_hours: 2.5, extra_material_cost: 80 });
@@ -287,7 +295,7 @@ describe('round two revisions (George, 6 Nov 2026)', () => {
     const nums = [...picker.matchAll(/<option value="\d+"[^>]*>(\d{6}) · [^<]*<\/option>/g)].filter((m) => !m[0].includes('(')).map((m) => m[1]);
     expect(nums.length).toBeGreaterThan(5);
     expect(nums).toEqual([...nums].sort());
-    const rw = await req('GET', '/rework', 'Phil');
+    const rw = await req('GET', '/rework', 'Christine');
     expect(rw.text).toMatch(/<option value="\d+">\d{6} · /);
   });
 
@@ -315,7 +323,7 @@ describe('round two revisions (George, 6 Nov 2026)', () => {
     expect(await one('select kind, label, owner from steps where id = $1', [t.id])).toEqual({ kind: 'factory', label: 'Spray doors', owner: 'Phil' });
   });
 
-  it('sends a dragged move that makes a new clash to the Reschedule screen instead of saving it', async () => {
+  it('warns on the same page when a dragged move makes a new clash, and saves it on Move anyway (George, 27 Nov 2026)', async () => {
     const job = await one(`select id from jobs where client_name = 'Greg Steven'`);
     const fac = await one(`select id, start_date, end_date from steps where job_id = $1 and kind = 'factory' and label = ''`, [job.id]);
     const del = await one(`select id, start_date from steps where job_id = $1 and kind = 'delivery'`, [job.id]);
@@ -324,12 +332,30 @@ describe('round two revisions (George, 6 Nov 2026)', () => {
     expect(ok.location).toBe('/');
     const cleared = await one('select start_date from steps where id = $1', [fac.id]);
     expect(cleared.start_date).toBe(addDays(del.start_date, -7));
-    // Factory finishing after delivery is a new clash: nothing saves, the Reschedule screen opens.
-    const r = await req('POST', `/jobs/${job.id}/reschedule/quick`, 'George', { step: String(fac.id), start: addDays(del.start_date, 7), mode: 'only', back: '/' });
-    expect(r.location).toContain(`/jobs/${job.id}/reschedule?step=${fac.id}`);
+    // Factory finishing after delivery is a new clash: nothing saves yet, the page comes back with a warning.
+    const late = addDays(del.start_date, 7);
+    const r = await req('POST', `/jobs/${job.id}/reschedule/quick`, 'George', { step: String(fac.id), start: late, mode: 'only', back: `/jobs/${job.id}#steps`, was: cleared.start_date });
+    expect(r.location).toBe(`/jobs/${job.id}#steps`);
     expect((await one('select start_date from steps where id = $1', [fac.id])).start_date).toBe(cleared.start_date);
+    expect(r.flash?.startsWith('~')).toBe(true);
+    const w = JSON.parse(r.flash!.slice(1));
+    expect(w.text).toMatch(/Not moved yet\. Deliver[^;]* starts before Cut, edge and assemble allows/);
+    expect(w.form).toMatchObject({ label: 'Move anyway', fields: { step: String(fac.id), start: late, override: '1' } });
+    expect(w.link.href).toContain(`/jobs/${job.id}/reschedule?step=${fac.id}`);
+    // The warning is drawn with the two buttons.
+    const shown = await fetch(base + `/jobs/${job.id}`, { headers: { Cookie: `hub_session=${tokens.George}; hub_flash=${encodeURIComponent(r.flash!)}` } });
+    const page = await shown.text();
+    expect(page).toContain('class="notice warn"');
+    expect(page).toMatch(/<button class="btn small danger" type="submit">Move anyway<\/button>/);
+    // Move anyway saves it, confirmed, and says it shows on Attention.
+    const anyway = await req('POST', `/jobs/${job.id}/reschedule/quick`, 'George', w.form.fields);
+    expect(anyway.location).toBe(`/jobs/${job.id}#steps`);
+    expect(await one('select start_date, confirmed from steps where id = $1', [fac.id])).toMatchObject({ start_date: late, confirmed: true });
+    expect(JSON.parse(anyway.flash!.slice(1)).text).toMatch(/moved anyway.*Attention/);
     expect((await req('POST', `/jobs/${job.id}/reschedule/quick`, 'Christine', { step: String(fac.id), wd: '1', mode: 'only' })).status).toBe(302);
     expect((await req('POST', `/jobs/${job.id}/reschedule/quick`, 'Phil', { step: String(fac.id), wd: '1', mode: 'only' })).status).toBe(403);
+    // Put it back so later tests start from a clean job.
+    await req('POST', `/jobs/${job.id}/reschedule/quick`, 'George', { step: String(fac.id), start: cleared.start_date, mode: 'only' });
   });
 
   it('can leave the moved dates provisional on the Reschedule screen', async () => {
@@ -339,18 +365,18 @@ describe('round two revisions (George, 6 Nov 2026)', () => {
     expect(await one('select start_date, confirmed from steps where id = $1', [cm.id])).toEqual({ start_date: addDays(cm.start_date, -1), confirmed: false });
   });
 
-  it('lets a Doer raise rework with its tasks and hours, undated, and an Editor date them in order', async () => {
+  it('lets an Editor raise rework with its tasks and hours, undated, and date them in order', async () => {
     const job = await one(`select id from jobs where client_name = 'Malcolm Patch'`);
-    const missing = await req('POST', '/rework', 'Phil', { job_id: String(job.id), cause: 'factory', note: 'No hours given', task_factory: '1' });
+    const missing = await req('POST', '/rework', 'Christine', { job_id: String(job.id), cause: 'factory', note: 'No hours given', task_factory: '1' });
     expect(missing.status).toBe(302); // the form comes back with the message shown
-    const shown = await fetch(base + missing.location, { headers: { Cookie: `hub_session=${tokens.Phil}; hub_flash=x` } });
+    const shown = await fetch(base + missing.location, { headers: { Cookie: `hub_session=${tokens.Christine}; hub_flash=x` } });
     expect(shown.status).toBe(200);
     expect(await one(`select count(*)::int as n from rework where note = 'No hours given'`)).toEqual({ n: 0 });
 
-    await req('POST', '/rework', 'Phil', { job_id: String(job.id), cause: 'factory', note: 'Sink cabinet rebuilt', task_factory: '1', hours_factory: '4', task_delivery: '1', task_install: '1', hours_install: '2', start: nextMonday });
+    await req('POST', '/rework', 'Christine', { job_id: String(job.id), cause: 'factory', note: 'Sink cabinet rebuilt', task_factory: '1', hours_factory: '4', task_delivery: '1', task_install: '1', hours_install: '2' });
     const rwk = await one(`select id from rework where note = 'Sink cabinet rebuilt'`);
     const tasks = (await pool.query('select rework_area, label, hours, start_date, confirmed from steps where rework_id = $1 order by sort', [rwk.id])).rows;
-    // A Doer's start date is ignored: Christine dates rework.
+    // No start date: the tasks wait undated until Christine dates them.
     expect(tasks).toEqual([
       { rework_area: 'factory', label: 'Rework: factory work', hours: 4, start_date: null, confirmed: false },
       { rework_area: 'delivery', label: 'Rework: delivery', hours: null, start_date: null, confirmed: false },
@@ -470,7 +496,7 @@ describe('round 1 changes (George, 30 Oct 2026)', () => {
 
   it('lets an Editor delete a rework raised by mistake, with its steps, and keeps a record', async () => {
     const job = await one(`select id from jobs where client_name = 'Peter Jones'`);
-    await req('POST', '/rework', 'Phil', { job_id: String(job.id), cause: 'install', note: 'Raised on the wrong job' });
+    await req('POST', '/rework', 'Christine', { job_id: String(job.id), cause: 'install', note: 'Raised on the wrong job' });
     const rw = await one(`select id from rework where note = 'Raised on the wrong job'`);
     await req('POST', `/rework/${rw.id}/steps`, 'George', { label: 'Refit door', start: '2026-11-20' });
     expect((await req('POST', `/rework/${rw.id}/delete`, 'Phil', {})).status).toBe(403);
@@ -500,7 +526,7 @@ describe('who was responsible: owners only (George, 30 Oct 2026)', () => {
 
   it('lets an owner record it when raising a rework', async () => {
     jobId = (await one(`select id from jobs where client_name = 'Malcolm Patch'`)).id;
-    await req('POST', '/rework', 'Gus', { job_id: String(jobId), cause: 'factory', note: 'Wrong hinge holes', responsible: 'Phil', responsible_note: 'Drilled to the old drawing' });
+    await req('POST', '/rework', 'George', { job_id: String(jobId), cause: 'factory', note: 'Wrong hinge holes', responsible: 'Phil', responsible_note: 'Drilled to the old drawing' });
     reworkId = (await one(`select id from rework where note = 'Wrong hinge holes'`)).id;
     const page = await req('GET', `/jobs/${jobId}`, 'George');
     expect(page.text).toContain('Responsible: Phil');
@@ -552,7 +578,7 @@ describe('who was responsible: owners only (George, 30 Oct 2026)', () => {
     expect(await one('select 1 from rework where id = $1', [reworkId])).toBeUndefined();
     const { withPerson } = await import('../src/db/pool.js');
     const log = await withPerson(ids.George, async (db) => (await db.query(`select action, person_name from owners_log where rework_id = $1 order by id`, [reworkId])).rows);
-    expect(log).toEqual([{ action: 'insert', person_name: 'Gus' }, { action: 'delete', person_name: 'Christine' }]);
+    expect(log).toEqual([{ action: 'insert', person_name: 'George' }, { action: 'delete', person_name: 'Christine' }]);
     expect(await withPerson(ids.Phil, async (db) => (await db.query('select * from owners_log')).rows)).toEqual([]);
   });
 });
@@ -1278,5 +1304,165 @@ describe('Saturdays as working days (George, 7 Nov 2026)', () => {
     await req('POST', '/settings/saturday', 'George', { saturday: '0' });
     expect((await req('GET', '/board', 'George')).text).not.toContain('class="board six"');
     expect((await req('GET', '/settings/durations', 'George')).text).not.toContain('saturday_working');
+  });
+});
+
+describe('round four (George, 27 Nov 2026)', () => {
+  const nextMon = () => addDays(mondayOf(todaySydney()), 7);
+  const pageWith = async (path: string, who: string, flash?: string | null) =>
+    (await fetch(base + path, { headers: { Cookie: `hub_session=${tokens[who]}${flash ? `; hub_flash=${encodeURIComponent(flash)}` : ''}` } })).text();
+
+  it('2 and 3: edits a rework and every item\'s dates in the rework, keeps a long note, and comes back to it', async () => {
+    const job = await one(`select id from jobs where client_name = 'Callum Wilson'`);
+    await req('POST', '/rework', 'Christine', { job_id: String(job.id), cause: 'install', note: 'Panel short', task_factory: '1', hours_factory: '4', task_install: '1', hours_install: '2' });
+    const rw = await one(`select id from rework where note = 'Panel short'`);
+    const jobPage = await req('GET', `/jobs/${job.id}`, 'Christine');
+    expect(jobPage.text).toContain(`id="rw-${rw.id}"`);
+    expect(jobPage.text).toMatch(/Edit rework and dates/);
+    expect(jobPage.text).toMatch(/<textarea class="note" name="note" required maxlength="1000">Panel short<\/textarea>/);
+    const [fac, ins] = (await pool.query('select id from steps where rework_id = $1 order by sort', [rw.id])).rows;
+    const long = `1) Shadowline to install for the whole job.\n2) 55 Trafalgar St, Annandale NSW 2038: spice rack and door.\n3) ${'Adjust doors. '.repeat(30)}`;
+    const mon = nextMon();
+    const r = await req('POST', `/rework/${rw.id}/edit`, 'Christine', {
+      back: `/jobs/${job.id}#rw-${rw.id}`, cause: 'install', note: long,
+      [`t_${fac.id}`]: '1', [`t_${fac.id}_label`]: 'Cut new panel', [`t_${fac.id}_owner`]: 'Phil', [`t_${fac.id}_area`]: 'factory', [`t_${fac.id}_hours`]: '4', [`t_${fac.id}_start`]: mon, [`t_${fac.id}_end`]: '',
+      [`t_${ins.id}`]: '1', [`t_${ins.id}_label`]: 'Fit panel', [`t_${ins.id}_owner`]: 'Muhammad', [`t_${ins.id}_area`]: 'install', [`t_${ins.id}_hours`]: '2', [`t_${ins.id}_start`]: addDays(mon, 1), [`t_${ins.id}_end`]: '',
+    });
+    expect(r.location).toBe(`/jobs/${job.id}#rw-${rw.id}`);
+    expect(r.flash).toBe('Rework saved.');
+    const saved = await one('select note from rework where id = $1', [rw.id]);
+    expect(saved.note.length).toBeGreaterThan(200);
+    expect(saved.note.length).toBeLessThanOrEqual(1000);
+    expect(saved.note).toContain('2) Annandale: spice rack');
+    expect(saved.note).not.toContain('Trafalgar');
+    expect((await pool.query('select label, owner, start_date, confirmed from steps where rework_id = $1 order by sort', [rw.id])).rows).toEqual([
+      { label: 'Cut new panel', owner: 'Phil', start_date: mon, confirmed: true },
+      { label: 'Fit panel', owner: 'Muhammad', start_date: addDays(mon, 1), confirmed: true },
+    ]);
+    // Install before the factory work: it saves, with a warning that names the clash.
+    const clash = await req('POST', `/rework/${rw.id}/edit`, 'Christine', {
+      back: `/jobs/${job.id}#rw-${rw.id}`, cause: 'install', note: 'Panel short',
+      [`t_${ins.id}`]: '1', [`t_${ins.id}_label`]: 'Fit panel', [`t_${ins.id}_owner`]: 'Muhammad', [`t_${ins.id}_area`]: 'install', [`t_${ins.id}_hours`]: '2', [`t_${ins.id}_start`]: addDays(mon, -3), [`t_${ins.id}_end`]: '',
+    });
+    expect(clash.flash?.startsWith('~')).toBe(true);
+    expect(JSON.parse(clash.flash!.slice(1)).text).toMatch(/Rework saved, with a clash: Fit panel starts before Cut new panel allows/);
+    expect((await one('select start_date from steps where id = $1', [ins.id])).start_date).toBe(addDays(mon, -3));
+    // Doers can't edit it.
+    expect((await req('POST', `/rework/${rw.id}/edit`, 'Phil', { cause: 'install', note: 'x' })).status).toBe(403);
+  });
+
+  it('3: the Reschedule screen goes back to the rework it was opened from', async () => {
+    const rw = await one(`select r.id, r.job_id from rework r where note = 'Panel short'`);
+    const fac = await one(`select id, start_date from steps where rework_id = $1 and rework_area = 'factory'`, [rw.id]);
+    const screen = await req('GET', `/jobs/${rw.job_id}/reschedule?step=${fac.id}`, 'Christine');
+    expect(screen.text).toContain(`name="back" value="/jobs/${rw.job_id}#rw-${rw.id}"`);
+    const saved = await req('POST', `/jobs/${rw.job_id}/reschedule`, 'Christine', { step: String(fac.id), mode: 'only', [`start_${fac.id}`]: addDays(fac.start_date, 1), back: `/jobs/${rw.job_id}#rw-${rw.id}`, override: '1' });
+    expect(saved.location).toBe(`/jobs/${rw.job_id}#rw-${rw.id}`);
+  });
+
+  it('4: points Doers at a flag, and offers "Rework needed" as a kind of flag', async () => {
+    const job = await one(`select id from jobs where client_name = 'Callum Wilson'`);
+    const t = await one(`select label, active from issue_types where key = 'rework_needed'`);
+    expect(t).toEqual({ label: 'Rework needed', active: true });
+    const doer = await req('GET', `/jobs/${job.id}`, 'Phil');
+    expect(doer.text).toContain('Rework is raised by George or Christine');
+    expect(doer.text).toContain('<option value="rework_needed">Rework needed');
+    expect((await req('GET', '/rework', 'Phil')).text).not.toContain('<h2>Raise rework</h2>');
+    expect((await req('GET', '/rework', 'Christine')).text).toContain('<h2>Raise rework</h2>');
+  });
+
+  it('5: photo boxes open the library as well as the camera', async () => {
+    const job = await one(`select id from jobs where client_name = 'Callum Wilson'`);
+    for (const who of ['Phil', 'Christine']) expect((await req('GET', `/jobs/${job.id}`, who)).text).not.toContain('capture=');
+  });
+
+  it('6 and 7: who does a standard step changes on this job only; tasks delete from the Steps list', async () => {
+    const [a, b] = (await pool.query(`select id from jobs where client_name in ('Callum Wilson', 'Jenny Vassiniotis') order by client_name`)).rows;
+    const stepOf = async (jobId: number) => one(`select id, owner from steps where job_id = $1 and kind = 'install' and label = ''`, [jobId]);
+    const sa = await stepOf(a.id), sb = await stepOf(b.id);
+    const page = await req('GET', `/jobs/${a.id}`, 'Christine');
+    expect(page.text).toContain('Who, on this job only');
+    expect(page.text).toContain('<datalist id="who-steps">');
+    expect(page.text).toMatch(/<datalist id="who-steps">.*<option value="Phil"><\/option>.*<option value="Installer"><\/option>/s);
+    const r = await req('POST', `/steps/${sa.id}/edit`, 'Christine', { owner: 'Sione', back: `/jobs/${a.id}#s-${sa.id}` });
+    expect(r.location).toBe(`/jobs/${a.id}#s-${sa.id}`);
+    expect((await stepOf(a.id)).owner).toBe('Sione');
+    expect((await stepOf(b.id)).owner).toBe(sb.owner);
+    expect((await one('select label from steps where id = $1', [sa.id])).label).toBe('');
+    expect((await req('POST', `/steps/${sa.id}/edit`, 'Phil', { owner: 'Phil' })).status).toBe(403);
+    // A task: Edit and Delete sit on its row in the Steps list too.
+    await req('POST', `/jobs/${a.id}/tasks`, 'Christine', { label: 'Fit end panel', area: 'install', start: nextMon() });
+    const task = await one(`select id from steps where job_id = $1 and label = 'Fit end panel'`, [a.id]);
+    const steps = (await req('GET', `/jobs/${a.id}`, 'Christine')).text;
+    const row = steps.slice(steps.indexOf(`id="s-${task.id}"`), steps.indexOf(`id="s-${task.id}"`) + 4000);
+    expect(row).toContain(`action="/steps/${task.id}/delete"`);
+    expect((await req('POST', `/steps/${task.id}/delete`, 'Phil', {})).status).toBe(403);
+    await req('POST', `/steps/${task.id}/delete`, 'Christine', { back: `/jobs/${a.id}#steps` });
+    expect(await one('select 1 from steps where id = $1', [task.id])).toBeUndefined();
+  });
+
+  it('6: a standard step can be marked not needed on this job, n/a on the Pipeline, and put back', async () => {
+    const job = await one(`select id from jobs where client_name = 'Jenny Vassiniotis'`);
+    const cd = await one(`select id from steps where job_id = $1 and kind = 'contract_drafting'`, [job.id]);
+    expect((await req('POST', `/steps/${cd.id}/not-needed`, 'Phil', { not_needed: '1' })).status).toBe(403);
+    const { withPerson: asPerson } = await import('../src/db/pool.js');
+    await expect(asPerson(ids.Phil, (db) => db.query('update steps set not_needed = true, start_date = null, end_date = null where id = $1', [cd.id]))).rejects.toThrow(/Doers/);
+    await req('POST', `/steps/${cd.id}/not-needed`, 'Christine', { not_needed: '1', back: `/jobs/${job.id}#steps` });
+    expect(await one('select not_needed, start_date, confirmed from steps where id = $1', [cd.id])).toEqual({ not_needed: true, start_date: null, confirmed: false });
+    const page = (await req('GET', `/jobs/${job.id}`, 'Christine')).text;
+    expect(page).not.toContain(`id="s-${cd.id}"`);
+    expect(page).toMatch(/Not needed on this job: <span>Drafting for contract/);
+    // The step set is kept as it is: saving details doesn't add it back.
+    const { syncStepSet } = await import('../src/db/queries.js');
+    await withSystem((db) => syncStepSet(db, job.id));
+    expect((await one(`select count(*)::int as n from steps where job_id = $1 and kind = 'contract_drafting'`, [job.id])).n).toBe(1);
+    await req('POST', `/steps/${cd.id}/not-needed`, 'Christine', { not_needed: '0' });
+    expect((await one('select not_needed from steps where id = $1', [cd.id])).not_needed).toBe(false);
+    expect((await req('GET', `/jobs/${job.id}`, 'Christine')).text).toContain(`id="s-${cd.id}"`);
+  });
+
+  it('8: the Pipeline is in job-number order, oldest first, with stage 2 by stage 1', async () => {
+    const make = (n: string, c: string) => withSystem((db) => db.query(`insert into jobs (job_number, client_name) values ($1, $2) returning id`, [n, c]));
+    await make('261028- STAGE 2', 'Callum Wilson STAGE 2');
+    await make('2701XX', 'Placeholder number');
+    const text = (await req('GET', '/pipeline', 'Christine')).text;
+    const at = (s: string) => text.indexOf(s);
+    const order = ['Callum Wilson</', 'Callum Wilson STAGE 2', 'Jenny Vassiniotis', 'Placeholder number'].map(at);
+    expect(order.every((x) => x > 0)).toBe(true);
+    expect([...order].sort((x, y) => x - y)).toEqual(order);
+    await withSystem((db) => db.query(`delete from jobs where client_name in ('Callum Wilson STAGE 2', 'Placeholder number')`));
+  });
+
+  it('9: closes a flag that a rework already covers, and sends a double-tapped flag once', async () => {
+    const job = await one(`select id from jobs where client_name = 'Callum Wilson'`);
+    const rw = await one(`select id from rework where note = 'Panel short'`);
+    const send = () => fetch(base + '/issues', { method: 'POST', redirect: 'manual', headers: { Origin: base, Cookie: `hub_session=${tokens.Phil}` },
+      body: (() => { const f = new FormData(); f.set('job_id', String(job.id)); f.set('type', 'rework_needed'); f.set('note', 'Side panel short\nShelf missing'); f.set('back', `/jobs/${job.id}#flags`); return f; })() });
+    expect((await send()).status).toBe(302);
+    const second = await send();
+    expect(decodeURIComponent(second.headers.getSetCookie().find((c) => c.startsWith('hub_flash='))!)).toContain('already sent');
+    const flags = (await pool.query(`select id, note from issues where job_id = $1 and type_key = 'rework_needed'`, [job.id])).rows;
+    expect(flags.length).toBe(1);
+    expect(flags[0].note).toBe('Side panel short\nShelf missing');
+    const page = (await req('GET', `/jobs/${job.id}`, 'Christine')).text;
+    expect(page).toContain(`action="/issues/${flags[0].id}/rework"`);
+    expect((await req('POST', `/issues/${flags[0].id}/rework`, 'Phil', { rework_id: String(rw.id) })).status).toBe(403);
+    const other = await one(`select id from rework where job_id <> $1 limit 1`, [job.id]);
+    if (other) {
+      await req('POST', `/issues/${flags[0].id}/rework`, 'Christine', { rework_id: String(other.id) });
+      expect((await one('select status from issues where id = $1', [flags[0].id])).status).toBe('open');
+    }
+    await req('POST', `/issues/${flags[0].id}/rework`, 'Christine', { rework_id: String(rw.id), back: `/jobs/${job.id}#flags` });
+    expect(await one('select status, rework_id, close_note from issues where id = $1', [flags[0].id])).toEqual({ status: 'fixed', rework_id: rw.id, close_note: 'Already in a rework' });
+  });
+
+  it('offers Mark complete once every step is done and no rework is open', async () => {
+    const job = await one(`select id from jobs where client_name = 'Sarah Bisset'`);
+    expect((await req('GET', `/jobs/${job.id}`, 'Christine')).text).not.toContain('action="/jobs/' + job.id + '/complete"');
+    await withSystem((db) => db.query(`update steps set done_at = now() where job_id = $1 and kind <> 'rework'`, [job.id]));
+    expect((await req('GET', `/jobs/${job.id}`, 'Christine')).text).toContain(`action="/jobs/${job.id}/complete"`);
+    expect((await req('POST', `/jobs/${job.id}/complete`, 'Phil', {})).status).toBe(403);
+    await req('POST', `/jobs/${job.id}/complete`, 'Christine', {});
+    expect((await one('select status from jobs where id = $1', [job.id])).status).toBe('complete');
   });
 });

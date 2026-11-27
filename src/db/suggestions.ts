@@ -5,7 +5,7 @@
 import { pool, withPerson, Db, isPermissionError } from './pool.js';
 import { loadTemplates } from './queries.js';
 import { addDays, daysBetween, Iso, todaySydney } from '../domain/dates.js';
-import { FLOW, KINDS, StepKind } from '../domain/steps.js';
+import { FLOW, KINDS, NOTE_MAX, StepKind } from '../domain/steps.js';
 import { createJob, JOB_STATUSES, setJobStatus, setStepConfirmed, setStepDates, setStepDone, UserError } from './edits.js';
 
 export const TYPES = ['update_date', 'update_status', 'tick_confirmed', 'add_job', 'note'] as const;
@@ -46,6 +46,11 @@ export interface Suggestion {
   failure: string;
   payload: AddJobPayload | null;
   client_name?: string | null;
+  /**
+   * What the hub shows now, for a waiting date, status or confirmed suggestion (George, 27 Nov 2026), so the screen
+   * can say when the hub has moved since the bot looked. Undefined when it can't be read.
+   */
+  hub_now?: string | null;
 }
 
 export interface AddJobPayload {
@@ -78,6 +83,21 @@ export function scrubContact(text: string): string {
     .replace(/(\+?61[\s-]?|\b0)[2-478](?:[\s-]?\d){8}\b/g, '[removed]')
     .replace(/\(0[2-478]\)\s?\d{4}[\s-]?\d{4}\b/g, '[removed]')
     .replace(/\b1[38]00[\s-]?\d{3}[\s-]?\d{3}\b/g, '[removed]');
+}
+
+/**
+ * A street address in free text keeps only its suburb (George, 27 Nov 2026: two rework notes began with one).
+ * "55 Trafalgar St, Annandale NSW 2038: fix the filler" → "Annandale: fix the filler"; a bare "12 Smith St" goes.
+ */
+export function scrubAddress(text: string): string {
+  return text
+    .replace(/\b\d+[A-Za-z]?(?:\/\d+)?\s+[^,\n]{2,40},\s*([A-Za-z][A-Za-z ]*?)\s+(?:NSW|ACT|VIC|QLD|SA|WA|TAS|NT)\s+\d{4}\b/g, '$1')
+    .replace(/\b\d+[A-Za-z]?(?:\/\d+)?\s+(?:[A-Z][a-z]+\s){1,3}(?:St|Street|Rd|Road|Ave|Avenue|Pde|Parade|Cres|Crescent|Dr|Drive|Pl|Place|Ct|Court|Ln|Lane|Hwy|Highway|Tce|Terrace|Cl|Close|Bvd|Boulevard|Cct|Circuit)\b\.?,?\s*/g, '');
+}
+
+/** A note typed into the hub (rework, a flag): no phone numbers, emails or street addresses, and a sensible length. */
+export function cleanNote(text: string, max = NOTE_MAX): string {
+  return scrubAddress(scrubContact(text.replace(/\r\n/g, '\n'))).trim().slice(0, max);
 }
 
 /** A street address keeps only its suburb: "12 Smith St, Botany NSW 2019" → "Botany". */
@@ -268,8 +288,30 @@ export async function loadSuggestions(f: SuggestionFilter = {}): Promise<Suggest
      ${where.length ? `where ${where.join(' and ')}` : ''}
      order by case s.priority when 'urgent' then 0 when 'normal' then 1 else 2 end, s.job_number nulls last, s.id
      limit $${params.length}`, params);
-  return r.rows;
+  const rows = r.rows as Suggestion[];
+  // The hub's value now, for the waiting ones that compare a value: one read of the steps and jobs they name.
+  const waiting = rows.filter((s) => s.status === 'pending' && s.job_id && s.type !== 'note' && s.type !== 'add_job');
+  if (waiting.length) {
+    const jobIds = [...new Set(waiting.map((s) => s.job_id!))];
+    const [steps, jobs] = await Promise.all([
+      pool.query(`select job_id, kind, start_date, end_date, confirmed, done_at from steps where job_id = any($1) and kind <> 'rework' and label = '' and not not_needed`, [jobIds]),
+      pool.query('select id, status from jobs where id = any($1)', [jobIds]),
+    ]);
+    for (const s of waiting) {
+      if (s.type === 'update_status' && s.field === 'status') { s.hub_now = jobs.rows.find((j) => j.id === s.job_id)?.status ?? undefined; continue; }
+      const st = steps.rows.find((x) => x.job_id === s.job_id && x.kind === s.stage_key);
+      if (!st) continue;
+      s.hub_now = s.type === 'update_date' ? (s.field === 'end_date' ? st.end_date ?? st.start_date : st.start_date)
+        : s.type === 'tick_confirmed' ? (st.confirmed ? 'yes' : 'no') : st.done_at ? 'done' : 'not_done';
+    }
+  }
+  return rows;
 }
+
+/** The hub has moved since the bot looked: it no longer shows the bot's "current" value. */
+export const isStale = (s: Suggestion) => s.hub_now !== undefined && (s.hub_now ?? '') !== (s.current_value ?? '');
+/** The hub already shows what the bot proposes. */
+export const alreadyThere = (s: Suggestion) => s.hub_now !== undefined && (s.hub_now ?? '') === (s.proposed_value ?? '');
 
 export const SUPERSEDE_NOTE = 'Superseded by bot rebuild';
 
@@ -298,7 +340,7 @@ async function hubValue(db: Db, s: Suggestion): Promise<{ value: string | null; 
     if (!j) throw new UserError('That job is no longer in the hub.');
     return { value: j.status };
   }
-  const st = (await db.query(`select id, start_date, end_date, confirmed, done_at from steps where job_id = $1 and kind = $2 and label = '' for update`, [s.job_id, s.stage_key])).rows[0];
+  const st = (await db.query(`select id, start_date, end_date, confirmed, done_at from steps where job_id = $1 and kind = $2 and label = '' and not not_needed for update`, [s.job_id, s.stage_key])).rows[0];
   if (!st) throw new UserError(`This job has no ${KINDS[s.stage_key!]?.label ?? 'such'} stage now.`);
   const value = s.type === 'update_date'
     ? (s.field === 'end_date' ? st.end_date ?? st.start_date : st.start_date)
@@ -367,7 +409,8 @@ async function apply(db: Db, s: Suggestion, now: { value: string | null; stepId?
   }
 }
 
-export type Action = 'accept' | 'decline' | 'bt_wrong';
+/** accept_anyway: apply it even though the hub has moved since the bot looked (George, 27 Nov 2026). */
+export type Action = 'accept' | 'accept_anyway' | 'decline' | 'bt_wrong';
 export interface Outcome { id: number; result: 'accepted' | 'declined' | 'bt_wrong' | 'failed' | 'skipped'; message: string }
 
 const same = (a: string | null, b: string | null) => (a ?? '') === (b ?? '');
@@ -382,7 +425,7 @@ export async function decide(personId: number, id: number, action: Action, note:
     const decideAs = async (status: SuggestionStatus, failure = '', jobId: number | null = s.job_id) =>
       db.query('update suggestions set status = $2, decision_note = $3, failure = $4, job_id = $5 where id = $1', [id, status, note.slice(0, 1000), failure, jobId]);
 
-    if (action !== 'accept') {
+    if (action === 'decline' || action === 'bt_wrong') {
       await decideAs(action === 'decline' ? 'declined' : 'bt_wrong');
       return { id, result: action === 'decline' ? 'declined' : 'bt_wrong', message: action === 'decline' ? 'Declined.' : 'Marked: Buildertrend is wrong.' };
     }
@@ -402,7 +445,18 @@ export async function decide(personId: number, id: number, action: Action, note:
       if (s.type !== 'note' && s.type !== 'add_job') {
         now = await hubValue(db, s);
         if (!same(now.value, s.current_value)) {
-          throw new UserError(`The hub changed since the bot looked: it expected ${showValue(s, s.current_value)}, the hub now shows ${showValue(s, now.value)}. Nothing changed.`);
+          // Already what Buildertrend says (George, 27 Nov 2026: 33 suggestions had failed, most of them for this): close it.
+          if (same(now.value, s.proposed_value)) {
+            if (s.type === 'update_date' && now.stepId) await setStepConfirmed(db, now.stepId, true);
+            await db.query('release savepoint apply');
+            await decideAs('accepted', `The hub already showed ${showValue(s, now.value)}`);
+            return { id, result: 'accepted', message: `The hub already shows ${showValue(s, now.value)}. Closed; nothing else changed.` };
+          }
+          // Moved by hand since: say so, leave it waiting, and let an Editor apply Buildertrend's value anyway.
+          if (action !== 'accept_anyway') {
+            await db.query('rollback to savepoint apply');
+            return { id, result: 'skipped', message: `#${id}: the hub changed since the bot looked. It expected ${showValue(s, s.current_value)}; the hub now shows ${showValue(s, now.value)}. Nothing changed; it is still waiting. Use Buildertrend's value anyway, or decline it.` };
+          }
         }
       }
       const done = await apply(db, s, now);

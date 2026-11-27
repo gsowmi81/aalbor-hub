@@ -10,7 +10,7 @@ George and Gus. You see everything and can change everything. You are also the o
 ## Monday
 
 - The Monday email lists everyone's week and the installs finished last week with their photos. Read it before the production meeting.
-- **Pipeline** is the meeting screen: every live job in one row, soonest install first, the dark outline on the stage each job is at.
+- **Pipeline** is the meeting screen: every live job in one row, in job-number order, the dark outline on the stage each job is at.
 - **Load** shows the next six weeks of factory and install hours booked against hours available, day by day. A red day is overbooked.
 
 ## When a site manager signs off an install

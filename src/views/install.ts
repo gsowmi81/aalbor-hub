@@ -20,7 +20,7 @@ export function installDoneForm(s: InstallStep, back: string, summary: Html, cls
         <fieldset class="f yn"><legend>Gaps adjusted?</legend><label><input type="radio" name="gaps" value="1" required> Yes</label><label><input type="radio" name="gaps" value="0"> No</label></fieldset>
         <fieldset class="f yn"><legend>Site left clean?</legend><label><input type="radio" name="clean" value="1" required> Yes</label><label><input type="radio" name="clean" value="0"> No</label></fieldset>
       </div>
-      <label class="f">Photos (up to 3)<input type="file" name="photo" accept="image/*" capture="environment" multiple></label>
+      <label class="f">Photos (up to 3)<input type="file" name="photo" accept="image/*" multiple></label>
       <div class="acts"><button class="btn primary" type="submit">Install done</button></div>
     </form></details>`;
 }

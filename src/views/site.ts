@@ -64,21 +64,21 @@ export function sitePage(d: SiteView): Html {
     <section class="panel"><h2>Today's log</h2>
       <form method="post" action="/site/log" enctype="multipart/form-data" data-photos class="stack">
         <label class="f">What happened today<textarea name="note" rows="3" required maxlength="1000" placeholder="e.g. Base cabinets in, kickboards tomorrow. Stone templater booked Thursday."></textarea></label>
-        <label class="f">Photos (up to 4)<input type="file" name="photo" accept="image/*" capture="environment" multiple></label>
+        <label class="f">Photos (up to 4)<input type="file" name="photo" accept="image/*" multiple></label>
         <div class="acts"><button class="btn primary" type="submit">Add to the log</button></div>
       </form></section>
     <section class="panel"><h2>Something missing or wrong?</h2>
       <p class="muted small">Goes straight to the office and the site manager as a flag, with your photos. ${openMissing ? `${openMissing} still open.` : ''}</p>
       <form method="post" action="/site/missing" enctype="multipart/form-data" data-photos class="stack">
         <label class="f">What's missing<input name="note" required maxlength="300" placeholder="e.g. No handles for the pantry; 2 kickboard lengths short"></label>
-        <label class="f">Photos (up to 4)<input type="file" name="photo" accept="image/*" capture="environment" multiple></label>
+        <label class="f">Photos (up to 4)<input type="file" name="photo" accept="image/*" multiple></label>
         <div class="acts"><button class="btn" type="submit">Send it</button></div>
       </form></section>
     ${main && !finished ? html`<section class="panel"><h2>Finished from your side?</h2>
       <p class="muted small">Tap this when the install is done as far as you're concerned. It isn't the sign-off: a site manager inspects and ticks it off. Add the finished photos here.</p>
       <form method="post" action="/site/finished" enctype="multipart/form-data" data-photos class="stack">
         <label class="f">Anything to hand over<input name="note" maxlength="500" placeholder="e.g. All done; one door needs adjusting after the stone goes in"></label>
-        <label class="f">Finished photos (up to 4)<input type="file" name="photo" accept="image/*" capture="environment" multiple></label>
+        <label class="f">Finished photos (up to 4)<input type="file" name="photo" accept="image/*" multiple></label>
         <div class="acts"><button class="btn primary" type="submit">Finished from our side</button></div>
       </form></section>` : ''}` : ''}
     <section class="panel" id="log"><div class="row"><h2>The log</h2><span class="muted small">${d.logs.length || 'Nothing yet'}</span></div>

@@ -95,7 +95,8 @@ export function reworkPage(d: { person: Person; rework: (ReworkFull & { client_n
     ${d.person.is_owner ? html`<div style="flex-basis:100%">${responsibleBlock(r.id, d.responsible.get(r.id), '/rework', d.peopleNames)}</div>` : ''}</div>`;
 
   return html`
-  ${can(d.person, 'doer') ? html`<section class="panel"><h2>Raise rework</h2><p class="muted small">Pick the job and the cause, one line on what happened, and tick what needs doing.</p>${raiseForm(null, '/rework', d.jobs, d.person, d.peopleNames)}</section>` : ''}
+  ${can(d.person, 'editor') ? html`<section class="panel"><h2>Raise rework</h2><p class="muted small">Pick the job and the cause, say what happened, and tick what needs doing.</p>${raiseForm(null, '/rework', d.jobs, d.person, d.peopleNames)}</section>`
+    : can(d.person, 'doer') ? html`<p class="muted small">Rework is raised by George or Christine. Something wrong on a job? Open the job and use Flag a problem (pick "Rework needed").</p>` : ''}
   ${d.person.is_owner ? ownersTally(d) : ''}
   <div class="two">
     <section class="panel"><div class="row"><h2>Open</h2><span class="muted small">${open.length}</span></div><div>${open.length ? open.map(item) : html`<p>No open rework.</p>`}</div></section>

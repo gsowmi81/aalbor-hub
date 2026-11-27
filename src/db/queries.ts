@@ -50,12 +50,16 @@ export async function loadCalendar(): Promise<Calendar> {
 const STEP_COLS = 'id, job_id, kind, rework_id, rework_area, hours, label, start_date, end_date, confirmed, pinned, owner, done_at, note, sort, gaps_adjusted, site_clean, site_finished_at, site_finished_by';
 
 /** Job-number order, oldest first (George, 6 Nov 2026): YYMMDD numbers by value, then any others, then none. */
-export const JOB_NUMBER_ORDER = `coalesce(job_number ~ '^[0-9]+$', false) desc, case when job_number ~ '^[0-9]{1,15}$' then job_number::bigint end, job_number nulls last, client_name`;
+// The leading digits decide (George, 27 Nov 2026), so "260727- STAGE 2" sits by 260727; a short placeholder
+// ("2701XX") reads as 270100; no number goes last. jobNumberKey() in checks.ts is the same rule.
+const LEAD = `substring(job_number from '^\\s*([0-9]{1,15})')`;
+export const JOB_NUMBER_ORDER = `rpad(${LEAD}, greatest(length(${LEAD}), 6), '0')::bigint nulls last, job_number nulls last, client_name`;
 
 export async function loadEverything(): Promise<{ jobs: FullJob[]; steps: (StepRow & { note: string })[]; rework: ReworkFull[] }> {
   const [jobs, steps, rework] = await Promise.all([
     pool.query(`select * from jobs where status <> 'cancelled' order by client_name`),
-    pool.query(`select ${STEP_COLS} from steps order by job_id, sort, id`),
+    // A standard step marked not needed on its job (George, 27 Nov 2026) counts nowhere.
+    pool.query(`select ${STEP_COLS} from steps where not not_needed order by job_id, sort, id`),
     pool.query(`select r.*, p.name as raised_by_name from rework r left join people p on p.id = r.raised_by order by r.raised_at desc`),
   ]);
   return { jobs: jobs.rows, steps: steps.rows, rework: rework.rows };
@@ -64,10 +68,13 @@ export async function loadEverything(): Promise<{ jobs: FullJob[]; steps: (StepR
 export async function loadJob(id: number) {
   const job = (await pool.query('select * from jobs where id = $1', [id])).rows[0] as FullJob | undefined;
   if (!job) return null;
-  const steps = (await pool.query(`select ${STEP_COLS} from steps where job_id = $1 order by sort, id`, [id])).rows as (StepRow & { note: string })[];
+  const all = (await pool.query(`select ${STEP_COLS}, not_needed from steps where job_id = $1 order by sort, id`, [id])).rows as (StepRow & { note: string; not_needed: boolean })[];
+  // Not needed on this job (George, 27 Nov 2026): kept apart so the job page can offer Put back, and left out everywhere else.
+  const steps = all.filter((s) => !s.not_needed);
+  const notNeeded = all.filter((s) => s.not_needed);
   const rework = (await pool.query(
     `select r.*, p.name as raised_by_name from rework r left join people p on p.id = r.raised_by where r.job_id = $1 order by r.raised_at`, [id])).rows as ReworkFull[];
-  return { job, steps, rework, stepPhotos: await loadStepPhotos(id), files: await loadJobFiles(id) };
+  return { job, steps, notNeeded, rework, stepPhotos: await loadStepPhotos(id), files: await loadJobFiles(id) };
 }
 
 /** A file on a job (George, 7 Nov 2026): the record; the bytes live in job_file_blobs. */
@@ -248,7 +255,7 @@ export async function templateFor(job: { template?: string | null; has_painting:
 
 export async function loadPlanRows(jobId: number): Promise<(PlanRow & { owner: string })[]> {
   return (await pool.query(
-    `select id, kind, label, start_date, end_date, done_at is not null as done, confirmed, pinned, owner, rework_id, rework_area from steps where job_id = $1 order by sort, id`,
+    `select id, kind, label, start_date, end_date, done_at is not null as done, confirmed, pinned, owner, rework_id, rework_area from steps where job_id = $1 and not not_needed order by sort, id`,
     [jobId],
   )).rows;
 }

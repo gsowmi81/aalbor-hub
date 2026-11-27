@@ -70,7 +70,7 @@ export function apiRoutes(): express.Router {
        from jobs ${all ? '' : `where status in ('live', 'on_hold')`} order by job_number nulls last, id`)).rows;
     const steps = (await pool.query(
       `select s.job_id, s.kind, s.label, s.start_date, s.end_date, s.confirmed, s.done_at, s.note, s.owner
-       from steps s where s.kind <> 'rework' order by s.job_id, s.sort, s.id`)).rows;
+       from steps s where s.kind <> 'rework' and not s.not_needed order by s.job_id, s.sort, s.id`)).rows;
     const byJob = new Map<number, typeof steps>();
     for (const s of steps) (byJob.get(s.job_id) ?? byJob.set(s.job_id, []).get(s.job_id)!).push(s);
     res.json({

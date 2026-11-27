@@ -54,7 +54,7 @@ export function page(opts: { title: string; tab: Tab; person: Person; flash?: st
   const tabs = row.map((k) => all[k]);
   const wanted: Tab = opts.tab === 'coming-up' ? 'board' : opts.tab;
   const current: Tab = tabs.some(([t]) => t === wanted) ? wanted : 'more';
-  const flash = opts.flash ? (opts.flash.startsWith('!') ? html`<div class="notice bad" role="alert">${opts.flash.slice(1)}</div>` : html`<div class="notice ok" role="status">${opts.flash}</div>`) : '';
+  const flash = flashNotice(opts.flash);
   return html`${head(opts.title)}<body>${previewBar()}<div class="wrap">
   <header class="top">
     <div style="display:flex;flex-direction:column;gap:4px;min-width:0">
@@ -76,4 +76,26 @@ export function page(opts: { title: string; tab: Tab; person: Person; flash?: st
   ${opts.body}
   </main>
 </div></body></html>`;
+}
+
+/**
+ * A warning that stays (George, 27 Nov 2026: clashing dates warn, and can be overridden). The flash is
+ * "~" and JSON: the text, and optionally a button that re-posts a form (Move anyway) and a link.
+ */
+export interface WarnFlash { text: string; form?: { action: string; label: string; fields: Record<string, string> }; link?: { href: string; label: string } }
+export function warnFlash(w: WarnFlash): string {
+  return '~' + JSON.stringify(w);
+}
+export function flashNotice(f: string | null | undefined): Html | '' {
+  if (!f) return '';
+  if (f.startsWith('!')) return html`<div class="notice bad" role="alert">${f.slice(1)}</div>`;
+  if (f.startsWith('~')) {
+    let w: WarnFlash;
+    try { w = JSON.parse(f.slice(1)); } catch { return ''; }
+    const safe = (h: string) => h.startsWith('/') && !h.startsWith('//') && !h.startsWith('/\\');
+    return html`<div class="notice warn" role="alert"><span>${w.text}</span>${w.form || w.link ? html`<div class="acts">
+      ${w.form && safe(w.form.action) ? html`<form method="post" action="${w.form.action}">${Object.entries(w.form.fields).map(([k, v]) => html`<input type="hidden" name="${k}" value="${v}">`)}<button class="btn small danger" type="submit">${w.form.label}</button></form>` : ''}
+      ${w.link && safe(w.link.href) ? html`<a class="btn small" href="${w.link.href}">${w.link.label}</a>` : ''}</div>` : ''}</div>`;
+  }
+  return html`<div class="notice ok" role="status">${f}</div>`;
 }

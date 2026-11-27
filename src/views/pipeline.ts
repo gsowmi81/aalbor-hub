@@ -3,7 +3,7 @@
 import { guide } from './guide.js';
 import { html, Html } from '../web/html.js';
 import { addDays, fmtShort, Iso, mondayOf } from '../domain/dates.js';
-import { currentStage, jobTitle, JobRow, ReworkRow, STAGES, stageCells, StageState, StepRow } from '../domain/checks.js';
+import { currentStage, jobTitle, JobRow, ReworkRow, STAGES, stageCells, StageState, StepRow, byJobNumber } from '../domain/checks.js';
 import { brandSeg } from './comingUp.js';
 
 const STATE_LABEL: Record<StageState, string> = { done: 'Done', overdue: 'Overdue', now: 'This week', later: 'Later', undated: 'No date', skipped: 'Not recorded', na: 'Not on this job' };
@@ -21,11 +21,13 @@ export function pipelinePage(d: { jobs: JobRow[]; steps: StepRow[]; rework: Rewo
     const cells = stageCells(steps, mon, sun, d.today);
     const install = steps.find((s) => s.kind === 'install' && !s.label)?.start_date ?? '9999';
     return { j, cells, current: currentStage(cells), install, rework: openRework.get(j.id) ?? 0 };
-  }).sort((a, b) => a.install.localeCompare(b.install) || a.j.client_name.localeCompare(b.j.client_name));
+  // Job-number order, oldest first, as Buildertrend lists them (George, 27 Nov 2026): the number is the date
+  // written backwards (260909 is 09 Sep 2026); "260727- STAGE 2" sits by 260727; no number goes last.
+  }).sort((a, b) => byJobNumber(a.j, b.j));
   const atStage = (key: string) => rows.filter((r) => r.current?.key === key).length;
   const undated = rows.filter((r) => r.cells.every((c) => c.state === 'na' || c.state === 'skipped' || !c.step?.start_date)).length;
 
-  return html`<div class="row">${guide('pipeline', 'Every live job, one row each, soonest install first. The dark outline is the stage the job is at: the first one not ticked done. Tap a cell to open that step.', 'muted')}${brandSeg('/pipeline', d.brand)}</div>
+  return html`<div class="row">${guide('pipeline', 'Every live job, one row each, in job-number order, oldest first. The dark outline is the stage the job is at: the first one not ticked done. Tap a cell to open that step.', 'muted')}${brandSeg('/pipeline', d.brand)}</div>
   <div class="legend">
     ${(['done', 'now', 'later', 'overdue', 'undated', 'skipped', 'na'] as StageState[]).map((s) => html`<span><i class="pc st-${s}"></i>${STATE_LABEL[s]}</span>`)}
     <span><i class="pc st-later" style="outline:2px solid var(--fg);outline-offset:-2px"></i>Current stage</span>

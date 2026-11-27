@@ -32,7 +32,7 @@ const { Client } = require('pg');
   const xss = `<script>alert(1)</script>"><img src=x onerror=alert(2)>`;
   await post(`/jobs/${job}/details`, { client_name: 'Nicola Parry', suburb: xss, door_finish: 'melamine', factory_days: '2', install_days: '3', status: 'live', brand: 'Aalbor' });
   const page = await (await r.get(BASE + `/jobs/${job}`)).text();
-  out.push(`${page.includes('<script>alert(1)') || page.includes('onerror=alert') ? 'BAD ' : 'ok  '} escaping of a hostile suburb on the job page`);
+  out.push(`${page.includes('<script>alert(1)') || page.includes('<img src=x onerror') ? 'BAD ' : 'ok  '} escaping of a hostile suburb on the job page`);
   const board = await (await r.get(BASE + '/board')).text();
   out.push(`${board.includes('<script>alert(1)') ? 'BAD ' : 'ok  '} escaping on the board`);
   const tv = await (await r.get(BASE + '/tv')).text();
@@ -60,7 +60,7 @@ const { Client } = require('pg');
   const api = await r.post(BASE + '/api/suggestions', { headers: { 'Content-Type': 'application/json' }, data: {} }); out.push(`${api.status() === 401 ? 'ok  ' : 'BAD '} ${api.status()} api without a token`);
   const api2 = await r.post(BASE + '/api/suggestions', { headers: { 'Content-Type': 'application/json', Authorization: 'Bearer nope' }, data: {} }); out.push(`${api2.status() === 401 ? 'ok  ' : 'BAD '} ${api2.status()} api with a wrong token`);
   // signed-out posts
-  const anon = await b.newContext(); const a2 = await anon.request.post(BASE + `/steps/${step}/done`, { form: { done: '1' }, headers: { Origin: BASE }, maxRedirects: 0 }); out.push(`${[302, 403].includes(a2.status()) ? 'ok  ' : 'BAD '} ${a2.status()} signed-out post`);
+  const anon = await b.newContext(); const a2 = await anon.request.post(BASE + `/steps/${step}/done`, { form: { done: '1' }, headers: { Origin: BASE }, maxRedirects: 0 }); out.push(`${[302, 401, 403].includes(a2.status()) ? 'ok  ' : 'BAD '} ${a2.status()} signed-out post`);
   // the flash messages for the bad inputs are plain English: sample a few
   const flashes = (await db.query(`select 1`)).rows; void flashes;
   console.log(out.join('\n'));

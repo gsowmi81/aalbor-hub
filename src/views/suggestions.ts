@@ -2,7 +2,7 @@
 import { html, Html } from '../web/html.js';
 import { fmtLong, fmtShort, Iso, sydneyDate } from '../domain/dates.js';
 import { KINDS } from '../domain/steps.js';
-import { PRIORITIES, STATUS_LABEL, STATUSES, showValue, Suggestion } from '../db/suggestions.js';
+import { PRIORITIES, STATUS_LABEL, STATUSES, showValue, Suggestion, alreadyThere, isStale } from '../db/suggestions.js';
 
 const PRIORITY_LABEL = { urgent: 'Urgent', normal: 'Normal', info: 'For info' } as const;
 const TYPE_LABEL = { update_date: 'Date', update_status: 'Status', tick_confirmed: 'Confirmed', add_job: 'Add job', note: 'Note' } as const;
@@ -66,9 +66,14 @@ function row(s: Suggestion, editor: boolean, select = true): Html {
         ${decided}
       </div>
     </div>
+    ${pending && isStale(s) ? html`<div class="small" style="color:var(--warn-fg);font-weight:600">${alreadyThere(s)
+      ? `The hub already shows ${showValue(s, s.hub_now ?? null)}. Accept closes it.`
+      : `The hub has moved since the bot looked: it now shows ${s.type === 'update_date' ? showDate(s.hub_now ?? null) ?? 'no date' : showValue(s, s.hub_now ?? null)}.`}</div>` : ''}
     ${editor && pending ? html`<div class="inline" style="gap:6px">
       <input type="text" name="note_${s.id}" placeholder="Note (optional)" aria-label="Note for suggestion ${s.id}" style="flex:1 1 160px;min-width:0">
-      <button class="btn small primary" type="submit" name="act" value="accept:${s.id}">Accept</button>
+      ${isStale(s) && !alreadyThere(s)
+        ? html`<button class="btn small primary" type="submit" name="act" value="accept_anyway:${s.id}">Use Buildertrend's ${s.type === 'update_date' ? 'date' : 'value'} anyway</button>`
+        : html`<button class="btn small primary" type="submit" name="act" value="accept:${s.id}">Accept</button>`}
       <button class="btn small" type="submit" name="act" value="decline:${s.id}">Decline</button>
       <button class="btn small" type="submit" name="act" value="bt_wrong:${s.id}">Buildertrend is wrong</button>
     </div>` : ''}

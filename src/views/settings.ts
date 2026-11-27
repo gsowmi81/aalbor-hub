@@ -196,7 +196,7 @@ const PAGES: Record<SettingsPage, (d: SettingsData) => Html> = {
   bot: (d) => html`${d.extra ?? ''}`,
 
   people: (d) => html`<section class="panel"><h2>People</h2>
-    <p class="muted small">Only these addresses can sign in. Editors change anything; Doers tick steps, raise rework, count and pick stock; Viewers look. Switch someone off rather than deleting them, so the history keeps their name. Areas are the Board rows a person works in: their steps make up My day.${d.viewerIsOwner ? ' Owners also see who was responsible for each rework; only an owner can make someone an owner.' : ''}</p>
+    <p class="muted small">Only these addresses can sign in. Editors change anything; Doers tick steps, flag problems, count and pick stock (rework is raised by Editors); Viewers look. Switch someone off rather than deleting them, so the history keeps their name. Areas are the Board rows a person works in: their steps make up My day.${d.viewerIsOwner ? ' Owners also see who was responsible for each rework; only an owner can make someone an owner.' : ''}</p>
     <div class="cards people">${d.people.map((p) => {
       const locked = p.is_owner && !d.viewerIsOwner;
       const dis = locked ? html` disabled` : '';

@@ -18,11 +18,11 @@ Open the job (This job, or scan the job sheet's QR code). **Materials** shows wh
 
 ## When something is wrong
 
-**Flag** on the step, or **Flag a problem** on the job: pick what's wrong, one line, photos. It goes by email to whoever looks after that kind of problem and sits on Attention until it's fixed. Materials short, a drawing query, something damaged, a machine problem.
+**Flag** on the step, or **Flag a problem** on the job: pick what's wrong, say what you found, add photos (camera or library). It goes by email to whoever looks after that kind of problem and sits on Attention until it's fixed. Materials short, a drawing query, something damaged, a machine problem, rework needed.
 
 ## When a job needs rework
 
-More → **Rework** → Raise rework: the job, the cause, one line on what happened, and tick what needs doing (drawings, factory work with hours, delivery, install). The office dates it.
+**Flag a problem** on the job with the kind **Rework needed**, and say what needs remaking. Christine raises the rework and dates it; its factory work shows in red in the Factory row. (Only George and Christine raise rework, 27 Nov 2026.)
 
 ## Friday: the count
 

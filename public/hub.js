@@ -42,6 +42,13 @@
       return fetch(action, { method: 'POST', body: body, credentials: 'same-origin', headers: { 'X-Hub-Live': '1' } });
     }).then(function (r) {
       var url = new URL(r.url, location.href);
+      // fetch drops the #part of a redirect, so the section to show comes from the form's back address
+      // (George, 27 Nov 2026: saving a rework landed on the job's Steps instead of the rework).
+      var backField = f.querySelector('input[name=back]');
+      if (!url.hash && backField && backField.value.indexOf('#') > 0) {
+        var b = new URL(backField.value, location.href);
+        if (b.pathname === url.pathname && b.search === url.search) url.hash = b.hash;
+      }
       return r.text().then(function (html) {
         if (!r.redirected) { document.open(); document.write(html); document.close(); return; }
         var doc = new DOMParser().parseFromString(html, 'text/html');

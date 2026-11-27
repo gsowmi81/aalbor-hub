@@ -1,7 +1,7 @@
 import { guide } from './guide.js';
 import { html, Html } from '../web/html.js';
 import { fmtLong, fmtRange, fmtShort, Iso, sydneyDate } from '../domain/dates.js';
-import { BOARD_ROWS, KINDS, StepKind, FLOW, REWORK_AREAS, REWORK_CATEGORIES, REWORK_ORDER, TASK_AREAS, rowOf } from '../domain/steps.js';
+import { BOARD_ROWS, KINDS, StepKind, FLOW, REWORK_AREAS, REWORK_CATEGORIES, REWORK_ORDER, TASK_AREAS, rowOf, NOTE_MAX } from '../domain/steps.js';
 import { currentStep, Decision, jobTitle, lastDate, nextUp, planRow, StepRow, stepLabel } from '../domain/checks.js';
 import { canSqueeze } from './reschedule.js';
 import { can, Person } from '../web/auth.js';
@@ -48,6 +48,8 @@ export interface JobPageData {
   site: Parameters<typeof siteSection>[0];
   /** Materials and where they stand (George, 7 Nov 2026). */
   materials: MaterialsView;
+  /** Standard steps this job doesn't need (George, 27 Nov 2026). */
+  notNeeded?: Step[];
 }
 
 const STATUS = { live: 'Live', on_hold: 'On hold', complete: 'Complete', cancelled: 'Cancelled' } as Record<string, string>;
@@ -123,9 +125,26 @@ function stepRow(s: Step, d: JobPageData, std: Step[]): Html {
   const flag = can(person, 'doer') && !on
     ? html`<a class="linkbtn small" href="#flags" data-flag-step="${s.id}">${openFlags ? `${openFlags} flagged` : 'Flag'}</a>`
     : openFlags ? html`<a class="small" href="#flags">${openFlags} flagged</a>` : '';
+  // Change (George, 27 Nov 2026): who does it on this job only; an added task's name, area and Delete;
+  // a standard step this job doesn't need. Editors only, which is George and Christine.
+  const stepBack = `/jobs/${job.id}#s-${s.id}`;
+  const change = editor ? html`<details class="pop stepchange"><summary class="linkbtn small">Change</summary>
+    <div class="popbody">
+      <form method="post" action="/steps/${s.id}/edit"><input type="hidden" name="back" value="${stepBack}">
+        <div class="fixgrid">
+          ${s.label ? html`<label class="f">Name<input name="label" required maxlength="80" value="${s.label}"></label>
+          <label class="f">Area<select name="area" required>${TASK_AREAS.map((a) => html`<option value="${a.kind}"${s.kind === a.kind ? html` selected` : ''}>${a.label}</option>`)}</select></label>` : ''}
+          <label class="f">Who, on this job only${whoInput('owner', s.owner, 'who-steps', KINDS[s.kind].owner)}</label>
+        </div>
+        <div class="acts"><button class="btn primary small" type="submit">Save</button></div></form>
+      ${s.label ? confirmDelete(`/steps/${s.id}/delete`, `/jobs/${job.id}#steps`, 'Delete this task', `Delete "${s.label}" from this job? The change log keeps a record.`)
+        : !on ? html`<form method="post" action="/steps/${s.id}/not-needed"><input type="hidden" name="not_needed" value="1"><input type="hidden" name="back" value="/jobs/${job.id}#steps">
+          <button class="btn small" type="submit">Not needed on this job</button></form>
+          <span class="muted small">Takes it off this job: no date, n/a on the Pipeline. Put back brings it back.</span>` : ''}
+    </div></details>` : '';
   return html`<div class="${cls}" id="s-${s.id}">${tickBtn}
     <div class="st-main"><div class="st-top"><strong>${stepLabel(s)}</strong><span class="muted small">${s.owner || KINDS[s.kind].owner}</span></div>
-      <div class="st-when">${dateEl}${pills}${pin}${flag}</div>${installSummary(s, d.stepPhotos.get(s.id) ?? [])}</div>
+      <div class="st-when">${dateEl}${pills}${pin}${flag}${change}</div>${installSummary(s, d.stepPhotos.get(s.id) ?? [])}</div>
   </div>`;
 }
 
@@ -133,6 +152,12 @@ function stepRow(s: Step, d: JobPageData, std: Step[]): Html {
 function dragAttrs(s: Step, job: FullJob, std: Step[]): Html {
   const squeeze = canSqueeze(planRow(s), std.map(planRow));
   return html`data-step="${s.id}" data-job="${job.id}" data-label="${stepLabel(s)}" data-was="${s.start_date ?? ''}"${squeeze ? html` data-squeeze="1"` : ''}`;
+}
+
+/** A live job with every standard step done (or not needed) and no open rework (George, 27 Nov 2026: none of 31 had been closed). */
+export function readyToComplete(d: Pick<JobPageData, 'job' | 'rework'>, std: Step[]): boolean {
+  const standard = std.filter((s) => !s.label);
+  return d.job.status === 'live' && standard.length > 0 && standard.every((s) => s.done_at) && !d.rework.some((r) => !r.closed_on);
 }
 
 export function jobPage(d: JobPageData): Html {
@@ -202,7 +227,11 @@ export function jobPage(d: JobPageData): Html {
     <div class="row"><h2>Steps</h2><span class="muted small">${doneCount} of ${std.length} done · ${stage ? `at ${stepLabel(stage)}` : 'complete'}</span></div>
     <div class="bar" aria-hidden="true"><i style="width:${std.length ? Math.round((doneCount / std.length) * 100) : 0}%"></i></div>
     ${guide('job-steps', `${can(person, 'doer') ? 'Tick a step when it is done. ' : ''}${editor ? 'Tap a date to move it; the rest of the job can follow. Pin a promised date so nothing moves it.' : 'Faded means provisional.'}`)}
+    ${editor && readyToComplete(d, std) ? html`<div class="notice warn" id="ready"><span>Every step is done and no rework is open. Mark the job complete so it leaves the Board, the Pipeline and Attention.</span>
+      <div class="acts"><form method="post" action="/jobs/${job.id}/complete"><button class="btn small primary" type="submit">Mark complete</button></form></div></div>` : ''}
+    ${editor ? whoList('who-steps', d.peopleNames) : ''}
     ${std.map((s) => stepRow(s, d, std))}
+    ${d.notNeeded?.length ? html`<div class="muted small notneeded">Not needed on this job: ${d.notNeeded.map((s, i) => html`${i ? ' · ' : ''}<span>${KINDS[s.kind].label}${editor ? html` <form class="inline" method="post" action="/steps/${s.id}/not-needed"><input type="hidden" name="not_needed" value="0"><input type="hidden" name="back" value="/jobs/${job.id}#s-${s.id}"><button class="linkbtn small" type="submit">Put back</button></form>` : ''}</span>`)}</div>` : ''}
     ${editor ? html`<details class="pop" style="margin-top:8px"><summary class="btn small">Edit all dates</summary>
       <form class="popbody" method="post" action="/jobs/${job.id}/dates">
         <span class="muted small">Change several dates at once. Tick Confirmed once a date matches Buildertrend. A single change with later steps goes to the Reschedule screen first.</span>
@@ -223,7 +252,7 @@ export function jobPage(d: JobPageData): Html {
 
   ${materialsPanel(d.materials)}
   ${filesPanel({ jobId: job.id, files: d.files, person, back: `/jobs/${job.id}#files` })}
-  ${issuesPanel({ jobId: job.id, issues: d.issues, person, types: d.issueTypes, back: `/jobs/${job.id}#flags` })}
+  ${issuesPanel({ jobId: job.id, issues: d.issues, person, types: d.issueTypes, back: `/jobs/${job.id}#flags`, reworks: d.rework.filter((r) => !r.closed_on) })}
   ${siteSection(d.site)}
   ${editor ? tasksPanel(d, std.filter((s) => s.label)) : ''}
   ${reworkPanel(d, rw)}
@@ -248,7 +277,7 @@ function tasksPanel(d: JobPageData, tasks: Step[]): Html {
           <form class="popbody" method="post" action="/steps/${t.id}/edit"><input type="hidden" name="back" value="${back}">
             <div class="fixgrid"><label class="f">Name<input name="label" required maxlength="80" value="${t.label}"></label>
             <label class="f">Area${areaSelect(t.kind)}</label>
-            <label class="f">Who<input name="owner" maxlength="40" value="${t.owner}"></label></div>
+            <label class="f">Who${whoInput('owner', t.owner, 'who-steps', KINDS[t.kind].owner)}</label></div>
             <div class="acts"><button class="btn primary" type="submit">Save</button></div></form></details>
         ${confirmDelete(`/steps/${t.id}/delete`, back, 'Delete', `Delete "${t.label}" from this job?`)}
       </div></div>`)}
@@ -256,48 +285,62 @@ function tasksPanel(d: JobPageData, tasks: Step[]): Html {
       <form class="popbody" method="post" action="/jobs/${d.job.id}/tasks">
         <div class="fixgrid"><label class="f">What<input name="label" required maxlength="80" placeholder="e.g. Install painted doors"></label>
         <label class="f">Area${areaSelect(null)}</label>
-        <label class="f">Who (blank for the usual)<input name="owner" maxlength="40" placeholder="e.g. Phil"></label>
+        <label class="f">Who (blank for the usual)${whoInput('owner', '', 'who-steps', 'e.g. Phil')}</label>
         <label class="f">From<input type="date" name="start"></label><label class="f">To<input type="date" name="end"></label></div>
         <div class="acts"><button class="btn primary" type="submit">Add task</button></div></form></details>
   </section>`;
 }
 
 /** Which category (board row) a rework item sits in: required, so every item is filed (George, 6 Nov 2026). */
-function reworkCategorySelect(current: StepKind | null | undefined): Html {
-  return html`<select name="area" required>${current ? '' : html`<option value="">Pick a category</option>`}${REWORK_CATEGORIES.map((c) => html`<option value="${c.kind}"${current === c.kind ? html` selected` : ''}>${c.label}</option>`)}</select>`;
+function reworkCategorySelect(current: StepKind | null | undefined, name = 'area'): Html {
+  return html`<select name="${name}" required>${current ? '' : html`<option value="">Pick a category</option>`}${REWORK_CATEGORIES.map((c) => html`<option value="${c.kind}"${current === c.kind ? html` selected` : ''}>${c.label}</option>`)}</select>`;
 }
+
+/** Who does a step: any name, with the hub's people and the usual outsiders suggested (George, 27 Nov 2026). */
+export function whoInput(name: string, value: string, listId: string, placeholder = ''): Html {
+  return html`<input name="${name}" maxlength="40" value="${value}" list="${listId}" autocomplete="off"${placeholder ? html` placeholder="${placeholder}"` : ''}>`;
+}
+export function whoList(listId: string, names: string[]): Html {
+  return html`<datalist id="${listId}">${[...names, ...WHO_OTHERS].map((n) => html`<option value="${n}"></option>`)}</datalist>`;
+}
+const WHO_OTHERS = ['Installer', 'Lunastone', 'Supplier'];
 
 function reworkPanel(d: JobPageData, rwSteps: Step[]): Html {
   const editor = can(d.person, 'editor');
-  const back = `/jobs/${d.job.id}#rework`;
   return html`<section class="panel lane-rework" id="rework" style="gap:8px">
     <div class="row"><h2 style="color:var(--rw)">Rework</h2><span class="muted small">${d.rework.filter((r) => !r.closed_on).length} open</span></div>
     ${!d.rework.length ? html`<p class="muted">No rework on this job.</p>` : ''}
+    ${editor ? whoList('who-rw', d.peopleNames) : ''}
     ${d.rework.map((r) => {
+      // Every save on a rework comes back to this rework (George, 27 Nov 2026).
+      const back = `/jobs/${d.job.id}#rw-${r.id}`;
       const steps = rwSteps.filter((s) => s.rework_id === r.id);
       const undated = steps.filter((s) => (REWORK_ORDER as StepKind[]).includes(s.rework_area as StepKind) && !s.start_date && !s.done_at);
-      return html`<div class="item stack">
-        <div><strong>${r.cause ? cap(r.cause) : 'Cause not recorded'}</strong> · ${r.note}</div>
+      return html`<div class="item stack" id="rw-${r.id}">
+        <div><strong>${r.cause ? cap(r.cause) : 'Cause not recorded'}</strong> · <span class="rwnote">${r.note}</span></div>
         <div class="muted small">Raised by ${r.raised_by_name ?? 'unknown'} on ${fmtLong(sydneyDate(r.raised_at))}${r.closed_on ? ` · closed ${fmtLong(r.closed_on)} · ${r.extra_hours ?? 0} extra hours · $${(r.extra_material_cost ?? 0).toFixed(2)} extra material` : ''}</div>
-        ${editor ? html`<details class="pop"><summary class="btn small">Edit</summary>
-          <form class="popbody" method="post" action="/rework/${r.id}/edit"><input type="hidden" name="back" value="${back}">
-            <div class="fixgrid"><label class="f">Cause<select name="cause" required>${CAUSES.map((c) => html`<option value="${c}"${r.cause === c ? html` selected` : ''}>${cap(c)}</option>`)}</select></label>
-            <label class="f">What happened<input name="note" required maxlength="200" value="${r.note}"></label></div>
-            <div class="acts"><button class="btn primary" type="submit">Save</button></div></form></details>` : ''}
         ${steps.map((s) => html`${checkRow(s, d.person, back)}
           <div class="muted small" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end">
             <span>${ROW_NAME[rowOf(s)] ?? ''}${s.hours ? ` · ${s.hours} h` : ''}${s.start_date ? '' : ' · no date yet'}</span>
-            ${editor && !s.done_at && s.start_date ? html`<a class="btn small" href="/jobs/${d.job.id}/reschedule?step=${s.id}">Move…</a>` : ''}
-            ${editor ? html`<details class="pop"><summary class="btn small">Edit</summary>
-              <form class="popbody" method="post" action="/steps/${s.id}/edit"><input type="hidden" name="back" value="${back}">
-                <div class="fixgrid"><label class="f">Name<input name="label" required maxlength="80" value="${stepLabel(s)}"></label>
-                <label class="f">Who<input name="owner" maxlength="40" value="${s.owner}"></label>
-                <label class="f">Category${reworkCategorySelect(s.rework_area)}</label>
-                <label class="f">Hours (factory or install only)<input name="hours" inputmode="decimal" pattern="[0-9]+([.][0-9])?" value="${s.hours ?? ''}"></label></div>
-                <div class="acts"><button class="btn primary" type="submit">Save</button></div></form></details>
-              ${confirmDelete(`/steps/${s.id}/delete`, back, 'Remove', `Remove "${stepLabel(s)}" from this rework?`)}` : ''}
+            ${editor ? confirmDelete(`/steps/${s.id}/delete`, back, 'Remove', `Remove "${stepLabel(s)}" from this rework?`) : ''}
           </div>`)}
         ${steps.length ? '' : html`<span class="nodate small">No tasks yet</span>`}
+        ${editor ? html`<details class="pop"><summary class="btn small">Edit rework and dates</summary>
+          <form class="popbody rwedit" method="post" action="/rework/${r.id}/edit"><input type="hidden" name="back" value="${back}">
+            <label class="f">Cause<select name="cause" required>${CAUSES.map((c) => html`<option value="${c}"${r.cause === c ? html` selected` : ''}>${cap(c)}</option>`)}</select></label>
+            <label class="f">What happened<textarea class="note" name="note" required maxlength="${NOTE_MAX}">${r.note}</textarea></label>
+            ${steps.map((s) => html`<fieldset><legend>${stepLabel(s)}${s.done_at ? ' · done' : ''}</legend>
+              <input type="hidden" name="t_${s.id}" value="1">
+              <div class="fixgrid"><label class="f">Name<input name="t_${s.id}_label" required maxlength="80" value="${stepLabel(s)}"></label>
+              <label class="f">Who${whoInput(`t_${s.id}_owner`, s.owner, 'who-rw')}</label>
+              <label class="f">Category${reworkCategorySelect(s.rework_area, `t_${s.id}_area`)}</label>
+              <label class="f">Hours (factory or install)<input name="t_${s.id}_hours" inputmode="decimal" pattern="[0-9]+([.][0-9])?" value="${s.hours ?? ''}"></label>
+              ${s.done_at ? html`<span class="muted small">Ticked done: its dates stay ${fmtRange(s.start_date, s.end_date)}.</span>`
+                : html`<label class="f">From<input type="date" name="t_${s.id}_start" value="${s.start_date ?? ''}"></label>
+              <label class="f">To<input type="date" name="t_${s.id}_end" value="${s.end_date ?? ''}"></label>`}</div>
+            </fieldset>`)}
+            <span class="muted small">Dates you change here are confirmed. If they clash with another step, the rework still saves and shows on Attention until it's sorted.</span>
+            <div class="acts"><button class="btn primary" type="submit">Save rework</button></div></form></details>` : ''}
         ${editor && !r.closed_on && undated.length ? html`<form class="inline" method="post" action="/rework/${r.id}/date"><input type="hidden" name="back" value="${back}">
             <label class="f" for="rwd-${r.id}">Date ${undated.length === 1 ? 'the task' : `the ${undated.length} tasks`} from<input type="date" id="rwd-${r.id}" name="start" required></label>
             <button class="btn primary" type="submit" style="align-self:flex-end">Set dates</button></form>` : ''}
@@ -316,10 +359,11 @@ function reworkPanel(d: JobPageData, rwSteps: Step[]): Html {
             <label class="f">Extra material $<input name="extra_material_cost" inputmode="decimal" required pattern="[0-9]+([.][0-9]{1,2})?"></label></div>
             <div class="acts"><button class="btn primary" type="submit">Close rework</button></div></form></details>` : ''}
         ${d.person.is_owner ? responsibleBlock(r.id, d.responsible.get(r.id), back, d.peopleNames) : ''}
-        ${editor ? confirmDelete(`/rework/${r.id}/delete`, back, 'Delete this rework', `Delete this rework and its ${steps.length} ${steps.length === 1 ? 'task' : 'tasks'}? Use this for rework raised by mistake. The change log keeps a record.`) : ''}
+        ${editor ? confirmDelete(`/rework/${r.id}/delete`, `/jobs/${d.job.id}#rework`, 'Delete this rework', `Delete this rework and its ${steps.length} ${steps.length === 1 ? 'task' : 'tasks'}? Use this for rework raised by mistake. The change log keeps a record.`) : ''}
       </div>`;
     })}
-    ${can(d.person, 'doer') ? raiseForm(d.job.id, back, undefined, d.person, d.peopleNames, d.fromFlag) : ''}
+    ${editor ? raiseForm(d.job.id, `/jobs/${d.job.id}#rework`, undefined, d.person, d.peopleNames, d.fromFlag)
+      : can(d.person, 'doer') ? html`<p class="muted small">Rework is raised by George or Christine. Something wrong? <a href="/jobs/${d.job.id}#flags">Flag a problem</a> (pick "Rework needed") and Christine turns it into rework.</p>` : ''}
   </section>`;
 }
 
@@ -355,7 +399,7 @@ export function raiseForm(jobId: number | null, back: string, jobs?: { id: numbe
       ${jobId ? html`<input type="hidden" name="job_id" value="${jobId}">`
         : html`<label class="f">Job<select name="job_id" required><option value="">Pick a job</option>${(jobs ?? []).map((j) => html`<option value="${j.id}">${[j.job_number, j.client_name, j.suburb].filter(Boolean).join(' · ')}</option>`)}</select></label>`}
       <label class="f">Cause<select name="cause" required><option value="">Pick a cause</option>${CAUSES.map((c) => html`<option value="${c}">${cap(c)}</option>`)}</select></label>
-      <label class="f">What happened (one line)<input name="note" required maxlength="200" placeholder="e.g. Sink cabinet must be rebuilt" value="${fromFlag?.note.slice(0, 200) ?? ''}"></label>
+      <label class="f">What happened<textarea class="note" name="note" required maxlength="${NOTE_MAX}" placeholder="e.g. Sink cabinet must be rebuilt. One item a line is fine.">${fromFlag?.note.slice(0, NOTE_MAX) ?? ''}</textarea></label>
       <fieldset class="stack rwtasks">
         <legend>What needs doing</legend>
         ${REWORK_AREAS.map((a) => html`<div class="rwtask"><label class="checkline"><input type="checkbox" name="task_${a.kind}" value="1"> ${a.label}</label>

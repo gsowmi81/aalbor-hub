@@ -8,12 +8,14 @@ The job number and site start, the name, the scope, and pills: door finish, pain
 
 ## Steps
 
-Every standard step in order: tick, name, owner, date, pills (Done, Overdue, Confirmed or Provisional, Pinned, Installer finished).
+Every standard step in order, with this job's tasks after their area's step: tick, name, owner, date, pills (Done, Overdue, Confirmed or Provisional, Pinned, Installer finished).
 
 - **Tick** a step when it's done (Doers and Editors). Install cabinets asks about gaps and the site and takes photos.
 - **Tap the date** to move it: a box with a date picker and the three choices (everything after it, keep the install date, only this one). Saves at once, confirmed. Editors.
 - **Pin** a promised date: nothing moves it until it's unpinned, and a clash with it needs a decision.
 - **Flag** a problem on that step.
+- **Change** (Editors): who does it **on this job only** (names from People are suggested, plus Installer, Lunastone and Supplier); for a task, its name and area and **Delete this task**; for a standard step, **Not needed on this job** (no date, n/a on the Pipeline, left out of every check). The steps not needed are listed under the timeline with **Put back**.
+- **Mark complete** shows at the top once every step is done and no rework is open.
 - **Edit all dates** changes several at once; tick Confirmed as each matches Buildertrend. **Save and confirm all** does both.
 - **Move the whole job**: −1 day, +1 day, +1 week for every open step; **Work out the provisional dates again** redoes the unconfirmed ones from site start.
 
@@ -35,11 +37,11 @@ The installer's log and photos, anything reported missing, and (Editors) the ins
 
 ## Tasks (Editors)
 
-Extra work just this job needs ("Install painted doors"): a name, an area, who, dates. It shows in its area's row on the Board and moves with that area's step.
+Extra work just this job needs ("Install painted doors"): a name, an area, who, dates. It shows in its area's row on the Board and moves with that area's step. Edit and Delete are here and on the task's row under Steps (George and Christine).
 
 ## Rework
 
-Rework on this job, each with its tasks. **Raise rework**, **Set dates**, **Add a rework item**, **Close this rework** (with the rough extra hours and material cost). Owners also record who was responsible.
+Rework on this job, each with its tasks. **Raise rework** (George and Christine), **Edit rework and dates** (every task's dates in the rework itself), **Set dates**, **Add a rework item**, **Close this rework** (with the rough extra hours and material cost). Every save comes back to the same rework. Owners also record who was responsible. Everyone else sees **Flag a problem** here instead.
 
 ## Details (Editors) · Notes (everyone else)
 

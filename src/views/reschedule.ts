@@ -16,6 +16,8 @@ export interface RescheduleData {
   violations: Violation[];
   cal: Calendar;
   error?: string;
+  /** Where Save and Cancel go back to: the section the move was opened from (George, 27 Nov 2026). */
+  back?: string;
 }
 
 const label = (r: PlanRow) => r.label || KINDS[r.kind].label;
@@ -52,11 +54,11 @@ export function reschedulePage(d: RescheduleData): Html {
   }).length;
 
   return html`<div class="job">
-    <p><a href="/jobs/${d.job.id}">← ${jobTitle(d.job)}</a></p>
+    <p><a href="${d.back || `/jobs/${d.job.id}`}">← ${jobTitle(d.job)}</a></p>
     ${d.error ? html`<div class="notice bad">${d.error}</div>` : ''}
 
     <form method="get" action="${base}" class="panel">
-      <input type="hidden" name="step" value="${d.moved.id}">
+      <input type="hidden" name="step" value="${d.moved.id}">${d.back ? html`<input type="hidden" name="back" value="${d.back}">` : ''}
       <h2>Move ${label(d.moved)}</h2>
       <p class="muted small">Now ${fmtRange(before.get(d.moved.id)!.start_date, before.get(d.moved.id)!.end_date)}. Pick the new date, then choose what happens to the rest of the job.</p>
       <div class="fixgrid">
@@ -78,7 +80,7 @@ export function reschedulePage(d: RescheduleData): Html {
     <form method="post" action="${base}" class="panel" style="gap:2px">
       <input type="hidden" name="step" value="${d.moved.id}">
       <input type="hidden" name="mode" value="${d.mode}">
-      <input type="hidden" name="was" value="${d.moved.start_date ?? ''}">
+      <input type="hidden" name="was" value="${d.moved.start_date ?? ''}">${d.back ? html`<input type="hidden" name="back" value="${d.back}">` : ''}
       <div class="row"><h2>New dates</h2><span class="muted small">${changedCount} ${changedCount === 1 ? 'step changes' : 'steps change'}</span></div>
       <p class="muted small" style="padding-bottom:6px">Change any date below before saving. The dates you save are confirmed, since you chose them; tick the box at the bottom to leave them provisional.</p>
       ${rows.map((r) => {
@@ -108,7 +110,7 @@ export function reschedulePage(d: RescheduleData): Html {
             ? html`<button class="btn danger" type="submit" name="override" value="1">Move anyway</button>`
             : html`<button class="btn primary" type="submit">Save ${changedCount} ${changedCount === 1 ? 'change' : 'changes'}</button>`}
           <button class="btn" type="submit" name="recheck" value="1">Check my changes</button>
-          <a class="btn" href="/jobs/${d.job.id}">Cancel</a>
+          <a class="btn" href="${d.back || `/jobs/${d.job.id}`}">Cancel</a>
         </div>
       </div>
     </form>

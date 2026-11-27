@@ -197,19 +197,38 @@ describe('deciding', () => {
     expect((await page('GET', `/jobs/${j.job_id}`, 'George')).text).toContain(`(suggestion #${s.id})`);
   });
 
-  it('marks a suggestion "Couldn\'t apply" and changes nothing if the hub moved since the bot looked', async () => {
+  it('leaves a suggestion waiting and changes nothing if the hub moved since the bot looked, until "anyway" (George, 27 Nov 2026)', async () => {
     const j = await liveInstall();
     const r = await api('POST', '/suggestions', { batch_id: 'test-3', suggestions: [
       { job_number: j.job_number, stage_key: 'install', type: 'update_date', current_value: '2026-01-01', proposed_value: '2026-12-20', priority: 'normal' },
     ] });
     const id = r.json.created[0].id;
     const before = await one('select start_date from steps where id = $1', [j.step_id]);
+    // The screen says the hub has moved and offers Buildertrend's date anyway instead of Accept.
+    const screen = (await page('GET', '/suggestions', 'George')).text;
+    expect(screen).toContain('The hub has moved since the bot looked');
+    expect(screen).toContain(`value="accept_anyway:${id}"`);
     const res = await page('POST', '/suggestions/act', 'George', { act: `accept:${id}` });
-    expect(flashOf(res.cookie)).toContain('The hub changed since the bot looked');
+    expect(flashOf(res.cookie)).toContain('the hub changed since the bot looked');
     expect(await one('select start_date from steps where id = $1', [j.step_id])).toEqual(before);
-    const s = await one('select status, failure from suggestions where id = $1', [id]);
-    expect(s.status).toBe('failed');
-    expect(s.failure).toContain('expected 2026-01-01');
+    expect((await one('select status from suggestions where id = $1', [id])).status).toBe('pending');
+    // Anyway: Buildertrend's date goes in, confirmed.
+    await page('POST', '/suggestions/act', 'George', { act: `accept_anyway:${id}` });
+    expect(await one('select start_date, confirmed from steps where id = $1', [j.step_id])).toMatchObject({ start_date: '2026-12-20', confirmed: true });
+    expect((await one('select status from suggestions where id = $1', [id])).status).toBe('accepted');
+  });
+
+  it('closes a suggestion as accepted when the hub already shows the date (George, 27 Nov 2026)', async () => {
+    const j = await liveInstall();
+    const now = (await one('select start_date from steps where id = $1', [j.step_id])).start_date;
+    const r = await api('POST', '/suggestions', { batch_id: 'test-3b', suggestions: [
+      { job_number: j.job_number, stage_key: 'install', type: 'update_date', current_value: '2026-01-01', proposed_value: now, priority: 'normal' },
+    ] });
+    const id = r.json.created[0].id;
+    expect((await page('GET', '/suggestions', 'George')).text).toContain('The hub already shows');
+    const res = await page('POST', '/suggestions/act', 'George', { act: `accept:${id}` });
+    expect(flashOf(res.cookie)).toContain('The hub already shows');
+    expect(await one('select status, failure from suggestions where id = $1', [id])).toMatchObject({ status: 'accepted', failure: expect.stringContaining('already showed') });
   });
 
   it('Decline and "Buildertrend is wrong" change nothing in the job', async () => {

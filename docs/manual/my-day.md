@@ -13,7 +13,7 @@ Tap **Done**. The step leaves the list and the office sees it. For ten seconds a
 
 ## Flag
 
-**Flag** under a step opens a short form: what's wrong, one line, photos. See [Flags](/help/flags).
+**Flag** under a step opens a short form: what's wrong, what you found, photos (camera or library). See [Flags](/help/flags).
 
 ## From the job sheet
 

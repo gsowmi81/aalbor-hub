@@ -108,7 +108,7 @@ const pdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer 
     await submitIn('form[action$="/tasks"]');
     expect((await text()).includes('Spray doors'), 'task not added');
     const t = await one(`select id from steps where job_id = $1 and label = 'Spray doors'`, [newId]); expect(t, 'no task row');
-    const del = page.locator(`form[action="/steps/${t.id}/delete"]`); expect(await del.count(), 'no delete form');
+    const del = page.locator(`#tasks form[action="/steps/${t.id}/delete"]`); expect(await del.count(), 'no delete form');
     await del.locator('xpath=ancestor::details[1]/summary').click().catch(() => {}); await del.locator('button[type=submit]').click(); await page.waitForTimeout(700);
     expect(!(await one(`select id from steps where id = $1`, [t.id])), 'task not deleted');
   });
@@ -127,7 +127,7 @@ const pdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer 
   });
   await step('one job: flag a problem, then Fixed with a note', async () => {
     await go(`/jobs/${newId}#flags`); await page.locator('#flags details.flag > summary').first().click();
-    await page.selectOption('#flags form select[name=type]', { index: 1 }); await page.fill('#flags form input[name=note]', 'QA flag');
+    await page.selectOption('#flags form select[name=type]', { index: 1 }); await page.fill('#flags form textarea[name=note]', 'QA flag');
     await submitIn('#flags form[data-photos]');
     const iss = await one(`select id from issues where note = 'QA flag'`); expect(iss, 'no issue');
     const fix = page.locator(`form[action="/issues/${iss.id}/status"]`).filter({ has: page.locator('input[name=status][value=fixed]') }).first();
@@ -276,15 +276,15 @@ const pdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer 
   });
   await step('doer: flag from My day with the Flag button', async () => {
     await go(`/me?job=${jobId}`); const sm = page.locator('.me-acts details.flag > summary').first(); await sm.click();
-    const f = page.locator('.me-acts details.flag form').first(); await f.locator('select[name=type]').selectOption({ index: 1 }); await f.locator('input[name=note]').fill('QA doer flag'); await f.locator('button[type=submit]').click(); await page.waitForTimeout(800);
+    const f = page.locator('.me-acts details.flag form').first(); await f.locator('select[name=type]').selectOption({ index: 1 }); await f.locator('textarea[name=note]').fill('QA doer flag'); await f.locator('button[type=submit]').click(); await page.waitForTimeout(800);
     expect(await one(`select 1 from issues where note = 'QA doer flag'`), 'no flag');
   });
-  await step('doer: raise rework with a factory task', async () => {
-    await go(`/jobs/${jobId}#rework`); const raise = page.locator('form[action="/rework"]').first(); await raise.locator('xpath=ancestor::details[1]/summary').click().catch(() => {});
-    await raise.locator('select[name=cause]').selectOption({ index: 1 }); await raise.locator('input[name=note], textarea[name=note]').first().fill('QA doer rework');
-    await raise.locator('input[name=task_factory]').check().catch(() => {}); await raise.locator('input[name=hours_factory]').fill('3').catch(() => {});
-    await raise.locator('button[type=submit]').click(); await page.waitForTimeout(900);
-    expect(await one(`select 1 from rework where note = 'QA doer rework'`), 'not raised');
+  // Round four (George, 27 Nov 2026): only George and Christine raise rework; a Doer flags it.
+  await step('doer: no Raise rework, pointed at a Rework needed flag instead', async () => {
+    await go(`/jobs/${jobId}#rework`);
+    expect(!(await page.locator('form[action="/rework"]').count()), 'raise form shown to a Doer');
+    expect((await text()).includes('Rework is raised by George or Christine'), 'no pointer to a flag');
+    expect(await page.locator('#flags select[name=type] option[value=rework_needed]').count(), 'no Rework needed kind');
   });
   await step('doer: cannot open settings, new job, or change dates', async () => {
     expect((await go('/settings')) === 403, 'settings'); expect((await go('/jobs/new')) === 403, 'new job');
@@ -323,7 +323,7 @@ const pdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer 
   });
   await step('no script: tapping a date opens the Reschedule screen', async () => { await go(`/jobs/${jobId}`); await page.locator('a.datebtn').first().click(); await page.waitForLoadState('domcontentloaded'); expect(page.url().includes('/reschedule'), page.url()); });
   await step('no script: flag form posts', async () => {
-    await go(`/jobs/${jobId}#flags`); await page.locator('#flags details.flag > summary').first().click(); await page.selectOption('#flags form[data-photos] select[name=type]', { index: 1 }); await page.fill('#flags form[data-photos] input[name=note]', 'QA nojs flag');
+    await go(`/jobs/${jobId}#flags`); await page.locator('#flags details.flag > summary').first().click(); await page.selectOption('#flags form[data-photos] select[name=type]', { index: 1 }); await page.fill('#flags form[data-photos] textarea[name=note]', 'QA nojs flag');
     await page.locator('#flags form[data-photos] button[type=submit]').click(); await page.waitForLoadState('domcontentloaded');
     expect(await one(`select 1 from issues where note = 'QA nojs flag'`), 'no flag');
   });

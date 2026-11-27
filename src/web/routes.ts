@@ -1,14 +1,14 @@
 import express, { Request, Response } from 'express';
 import { pool, withPerson, withSystem, Db } from '../db/pool.js';
 import { JOB_NUMBER_ORDER, loadBlocked, loadCalendar, loadEverything, loadJob, loadJobHistory, loadJobList, loadPlanRows, loadResponsible, loadRules, loadTemplates, syncStepSet, templateFor } from '../db/queries.js';
-import { AnchorKind, ANCHORS, applyChanges, Mode, PlanRow, proposeFromAnchor, proposeRework, reschedule, violations } from '../domain/schedule.js';
+import { AnchorKind, ANCHORS, applyChanges, Mode, PlanRow, proposeFromAnchor, proposeRework, reschedule, Violation, violations } from '../domain/schedule.js';
 import { canSqueeze, reschedulePage } from '../views/reschedule.js';
 import { addDays, fmtLong, fmtShort, Iso, todaySydney } from '../domain/dates.js';
 import { capacity, needsDecision, overdue, StepRow } from '../domain/checks.js';
 import { DoorFinish, FLOW, isReworkCategory, KINDS, takesHours, proposeDates, ProposalInput, REWORK_AREAS, REWORK_ORDER, ReworkArea, shiftStep, siteStartFromJobNumber, StepKind, TASK_AREAS } from '../domain/steps.js';
 import type { Calendar } from '../domain/dates.js';
 import { Person, readCookie, requireRole, setCookie } from './auth.js';
-import { page } from '../views/layout.js';
+import { page, warnFlash } from '../views/layout.js';
 import { comingUp } from '../views/comingUp.js';
 import type { StoredDecision } from '../views/items.js';
 import { attentionPage } from '../views/attention.js';
@@ -43,9 +43,9 @@ import { CAUSES, jobPage } from '../views/job.js';
 import { newJobPage, proposalBlock, reworkPage } from '../views/other.js';
 import { SETTINGS_PAGES, SettingsData, SettingsPage, settingsMenu, settingsPageBody } from '../views/settings.js';
 import { exportWorkbook } from './export.js';
-import { checkDates, createJob, setStepDates, setStepDone, UserError } from '../db/edits.js';
+import { checkDates, createJob, setJobStatus, setStepDates, setStepDone, UserError } from '../db/edits.js';
 import { html } from './html.js';
-import { applyOrder, decide, loadSuggestions, PRIORITIES, STATUSES, Action, Outcome, supersedePending } from '../db/suggestions.js';
+import { applyOrder, cleanNote, decide, loadSuggestions, PRIORITIES, STATUSES, Action, Outcome, supersedePending } from '../db/suggestions.js';
 import { jobPanel, pendingPanel, suggestionSettings, suggestionsPage } from '../views/suggestions.js';
 import { hashToken, newToken } from './api.js';
 import type { FullJob } from '../db/queries.js';
@@ -109,6 +109,9 @@ function targetStart(src: Record<string, unknown>, moved: PlanRow, cal: Calendar
 }
 
 const clashKey = (v: { pred: { id: number }; succ: { id: number } }) => `${v.pred.id}>${v.succ.id}`;
+const planName = (r: { label?: string; kind: StepKind }) => r.label || KINDS[r.kind].label;
+/** A clash in words, for the warning (George, 27 Nov 2026). */
+const clashWords = (v: Violation) => `${planName(v.succ)} starts before ${planName(v.pred)} allows (from ${fmtShort(v.earliest)})`;
 
 function brandOf(req: Request): string {
   const b = String(req.query.brand ?? 'all');
@@ -459,12 +462,20 @@ export function routes(): express.Router {
     const { fields, files } = await readMultipart(req);
     const jobId = Number(fields.job_id);
     const stepId = Number(fields.step_id) || null;
-    const note = String(fields.note ?? '').trim().slice(0, 300);
+    const note = cleanNote(String(fields.note ?? ''));
     const type = String(fields.type ?? '');
     const back = localPath(fields.back) ? fields.back : `/jobs/${jobId}#flags`;
     if (!jobId || !(await pool.query('select 1 from jobs where id = $1', [jobId])).rowCount) throw new UserError("That job isn't in the hub.");
     if (!(await loadIssueTypes()).some((t) => t.key === type && t.active)) throw new UserError("Pick what's wrong.");
-    if (!note) throw new UserError('Add one line on the problem.');
+    if (!note) throw new UserError('Say what the problem is.');
+    // The same flag twice, a double tap (George, 27 Nov 2026: two "No material" flags a minute apart): send it once.
+    const twin = (await pool.query(
+      `select id from issues where job_id = $1 and type_key = $2 and raised_by = $3 and lower(btrim(note)) = lower($4) and raised_at > now() - interval '10 minutes'`,
+      [jobId, type, me(req).id, note])).rows[0];
+    if (twin) {
+      flash(res, 'That flag was already sent a few minutes ago, so it went once.');
+      return res.redirect(back);
+    }
     const id = await withPerson(me(req).id, async (db) => {
       const r2 = await db.query('insert into issues (job_id, step_id, type_key, note) values ($1, $2, $3, $4) returning id', [jobId, stepId, type, note]);
       for (const f of files) await db.query('insert into issue_photos (issue_id, content_type, bytes, size) values ($1, $2, $3, $4)', [r2.rows[0].id, f.contentType, f.bytes, f.bytes.length]);
@@ -487,6 +498,19 @@ export function routes(): express.Router {
     await withPerson(me(req).id, (db) => db.query('update issues set status = $2, close_note = case when $2 = $3 then $4 else close_note end where id = $1', [id, status, 'fixed', note]));
     flash(res, status === 'fixed' ? 'Flag marked fixed.' : status === 'looking' ? "Marked as being looked at." : 'Flag reopened.');
     res.redirect(backTo(req, '/attention'));
+  });
+
+  // A flag that a rework already covers (George, 27 Nov 2026): close it, linked to that rework.
+  r.post('/issues/:id/rework', editor, async (req, res) => {
+    const id = idParam(req);
+    const i = await loadIssue(id);
+    if (!i) throw new UserError('That flag has gone.');
+    const rw = (await pool.query('select id, cause, closed_on from rework where id = $1 and job_id = $2', [Number(req.body.rework_id), i.job_id])).rows[0];
+    if (!rw) throw new UserError('Pick a rework on the same job.');
+    await withPerson(me(req).id, (db) => db.query(
+      `update issues set rework_id = $2, status = 'fixed', close_note = 'Already in a rework' where id = $1`, [id, rw.id]));
+    flash(res, 'Flag closed: already in a rework.');
+    res.redirect(backTo(req, `/jobs/${i.job_id}#flags`));
   });
 
   r.get('/issues/:id/photos/:pid', async (req, res) => {
@@ -583,12 +607,19 @@ export function routes(): express.Router {
     return { id, job, rows, cal, moved, mode };
   }
 
+  /** Back to where the move was opened from; a rework item goes back to its rework (George, 27 Nov 2026). */
+  function rescheduleBack(req: Request, jobId: number, moved: { id: number; kind: string; rework_id?: number | null }): string {
+    const given = String((req.method === 'GET' ? req.query.back : req.body.back) ?? '');
+    if (localPath(given)) return given;
+    return moved.kind === 'rework' && moved.rework_id ? `/jobs/${jobId}#rw-${moved.rework_id}` : `/jobs/${jobId}`;
+  }
+
   r.get('/jobs/:id/reschedule', editor, async (req, res) => {
     const { job, rows, cal, moved, mode } = await rescheduleContext(req);
     const newStart = targetStart(req.query as Record<string, unknown>, moved, cal);
     const newEnd = date(req.query.end, 'To');
     const next = applyChanges(rows, reschedule(rows, moved.id, newStart, newEnd, mode, cal)) as typeof rows;
-    const body = reschedulePage({ job, rows, next, moved, newStart, newEnd, mode, violations: violations(next, cal), cal });
+    const body = reschedulePage({ job, rows, next, moved, newStart, newEnd, mode, violations: violations(next, cal), cal, back: rescheduleBack(req, job.id, moved) });
     res.send(page({ title: 'Reschedule', tab: 'job', person: me(req), flash: takeFlash(req, res), body }).value);
   });
 
@@ -605,7 +636,7 @@ export function routes(): express.Router {
     const m = submitted.find((r) => r.id === moved.id)!;
     if (req.body.recheck === '1' || (hard.length && req.body.override !== '1')) {
       const body = reschedulePage({ job, rows, next: submitted, moved, newStart: m.start_date ?? moved.start_date ?? today(), newEnd: m.end_date, mode, violations: v, cal,
-        error: req.body.recheck === '1' ? undefined : 'Some dates now clash. Check them, or Move anyway.' });
+        error: req.body.recheck === '1' ? undefined : 'Some dates now clash. Check them, or Move anyway.', back: rescheduleBack(req, id, moved) });
       return res.send(page({ title: 'Reschedule', tab: 'job', person: me(req), body }).value);
     }
     const changed = submitted.filter((r) => {
@@ -616,7 +647,7 @@ export function routes(): express.Router {
     const confirmed = req.body.provisional !== '1';
     await saveMoves(me(req).id, id, changed, confirmed);
     flash(res, `${changed.length} ${changed.length === 1 ? 'date' : 'dates'} changed, ${confirmed ? 'confirmed' : 'left provisional'}.${hard.length ? ' Saved with a clash, so it shows in Needs a decision.' : ''}`);
-    res.redirect(`/jobs/${id}`);
+    res.redirect(rescheduleBack(req, id, moved));
   });
 
   async function saveMoves(personId: number, jobId: number, changed: { id: number; start_date: Iso | null; end_date: Iso | null }[], confirmed: boolean) {
@@ -629,7 +660,7 @@ export function routes(): express.Router {
   }
 
   // A drag on Coming up or All jobs, answered in the small box on the page (George, 6 Nov 2026):
-  // saves at once, confirmed. A move that makes a new clash goes to the full Reschedule screen instead.
+  // saves at once, confirmed. A move that makes a new clash comes back with a warning and Move anyway (George, 27 Nov 2026).
   r.post('/jobs/:id/reschedule/quick', editor, async (req, res) => {
     const { id, rows, cal, moved, mode } = await rescheduleContext(req);
     const newStart = targetStart(req.body, moved, cal);
@@ -637,9 +668,15 @@ export function routes(): express.Router {
     const next = applyChanges(rows, changes);
     const before = new Set(violations(rows, cal).filter((v) => v.dep.hard).map(clashKey));
     const fresh = violations(next, cal).filter((v) => v.dep.hard && !before.has(clashKey(v)));
-    if (fresh.length) {
-      flash(res, '!That move puts a step before something it waits for. Check the dates below, or Move anyway.');
-      return res.redirect(`/jobs/${id}/reschedule?step=${moved.id}&start=${newStart}&mode=${mode}`);
+    // A clash warns and can be overridden, without leaving the page (George, 27 Nov 2026). Nothing saves until Move anyway.
+    const back = backTo(req, `/jobs/${id}`);
+    if (fresh.length && req.body.override !== '1') {
+      flash(res, warnFlash({
+        text: `Not moved yet. ${fresh.map(clashWords).join('; ')}.`,
+        form: { action: `/jobs/${id}/reschedule/quick`, label: 'Move anyway', fields: { step: String(moved.id), start: newStart, mode, was: moved.start_date ?? '', back, override: '1' } },
+        link: { href: `/jobs/${id}/reschedule?step=${moved.id}&start=${newStart}&mode=${mode}&back=${encodeURIComponent(back)}`, label: 'See every date' },
+      }));
+      return res.redirect(back);
     }
     const changed = changes.filter((c) => {
       const b = rows.find((x) => x.id === c.id)!;
@@ -647,8 +684,10 @@ export function routes(): express.Router {
     });
     await saveMoves(me(req).id, id, changed, true);
     const label = moved.label || KINDS[moved.kind].label;
-    flash(res, changed.length ? `${label} moved. ${changed.length} ${changed.length === 1 ? 'date' : 'dates'} changed and confirmed.` : 'Nothing moved.');
-    res.redirect(backTo(req, `/jobs/${id}`));
+    if (fresh.length && changed.length) {
+      flash(res, warnFlash({ text: `${label} moved anyway: ${fresh.map(clashWords).join('; ')}. It shows on Attention until it's sorted or OK'd.` }));
+    } else flash(res, changed.length ? `${label} moved. ${changed.length} ${changed.length === 1 ? 'date' : 'dates'} changed and confirmed.` : 'Nothing moved.');
+    res.redirect(back);
   });
 
   r.post('/jobs/:id/shift', editor, async (req, res) => {
@@ -811,10 +850,10 @@ export function routes(): express.Router {
     res.send(page({ title: 'Rework', tab: 'rework', person: me(req), flash: takeFlash(req, res), body }).value);
   });
 
-  r.post('/rework', doer, async (req, res) => {
+  r.post('/rework', editor, async (req, res) => {
     const jobId = Number(req.body.job_id);
     const cause = String(req.body.cause ?? '');
-    const note = String(req.body.note ?? '').trim();
+    const note = cleanNote(String(req.body.note ?? ''));
     if (!jobId) throw new UserError('Pick the job.');
     if (!(CAUSES as readonly string[]).includes(cause)) throw new UserError('Pick a cause.');
     if (!note) throw new UserError('Add one line on what happened.');
@@ -829,7 +868,7 @@ export function routes(): express.Router {
     const plan = new Map((start ? proposeRework(areas, start, hours, rules, cal) : []).map((p) => [p.area, p]));
     const flagId = Number(req.body.flag_id) || null;
     await withPerson(me(req).id, async (db) => {
-      const id = (await db.query('insert into rework (job_id, cause, note) values ($1, $2, $3) returning id', [jobId, cause, note.slice(0, 200)])).rows[0].id;
+      const id = (await db.query('insert into rework (job_id, cause, note) values ($1, $2, $3) returning id', [jobId, cause, note])).rows[0].id;
       // Raised from a flag (George, 7 Nov 2026): the flag is answered by the rework.
       if (flagId) await db.query(`update issues set rework_id = $2, status = 'fixed', close_note = 'Rework raised' where id = $1 and job_id = $3 and status <> 'fixed'`, [flagId, id, jobId]);
       for (const [i, a] of REWORK_AREAS.filter((x) => areas.includes(x.kind)).entries()) {
@@ -909,27 +948,67 @@ export function routes(): express.Router {
     res.redirect(backTo(req));
   });
 
-  // Edit a rework: its cause and what happened (George, 6 Nov 2026).
+  // Edit a rework in one go (George, 6 and 27 Nov 2026): its cause, what happened, and each item's name, who,
+  // category, hours and dates, so nobody leaves the rework to see or change its dates. A clash warns; it never blocks.
   r.post('/rework/:id/edit', editor, async (req, res) => {
     const id = idParam(req);
+    const rw = (await pool.query('select job_id from rework where id = $1', [id])).rows[0];
+    if (!rw) throw new UserError('That rework has gone.');
     const cause = String(req.body.cause ?? '');
-    const note = String(req.body.note ?? '').trim();
+    const note = cleanNote(String(req.body.note ?? ''));
     if (!(CAUSES as readonly string[]).includes(cause)) throw new UserError('Pick a cause.');
-    if (!note) throw new UserError('Add one line on what happened.');
-    await withPerson(me(req).id, (db) => db.query('update rework set cause = $2, note = $3 where id = $1', [id, cause, note.slice(0, 200)]));
-    flash(res, 'Rework saved.');
-    res.redirect(backTo(req));
+    if (!note) throw new UserError('Say what happened.');
+    const steps = (await pool.query('select id, label, start_date, end_date, done_at from steps where rework_id = $1', [id])).rows as
+      { id: number; label: string; start_date: Iso | null; end_date: Iso | null; done_at: string | null }[];
+    const edits = steps.filter((s) => req.body[`t_${s.id}`] === '1').map((s) => {
+      const f = (k: string) => req.body[`t_${s.id}_${k}`];
+      const label = String(f('label') ?? '').trim().slice(0, 80);
+      if (!label) throw new UserError('Give every item a name.');
+      if (!isReworkCategory(f('area'))) throw new UserError(`${label}: pick the category it sits in.`);
+      const area: StepKind = f('area');
+      const hours = takesHours(area) ? hoursOf(f('hours'), label, false) : null;
+      const start = s.done_at ? s.start_date : date(f('start'), label);
+      const end = s.done_at ? s.end_date : checkDates(start, date(f('end'), label), label);
+      return { s, label, owner: String(f('owner') ?? '').trim().slice(0, 40), area, hours, start, end };
+    });
+    await withPerson(me(req).id, async (db) => {
+      await db.query('update rework set cause = $2, note = $3 where id = $1', [id, cause, note]);
+      for (const e of edits) {
+        await db.query('update steps set label = $2, owner = $3, rework_area = $4, hours = $5, sort = $6 where id = $1',
+          [e.s.id, e.label, e.owner, e.area, e.hours, 200 + FLOW.indexOf(e.area)]);
+        // Changed dates are confirmed: someone chose them (George, 6 Nov 2026).
+        if (!e.s.done_at && (e.start !== e.s.start_date || e.end !== e.s.end_date)) {
+          await db.query('update steps set start_date = $2, end_date = $3, confirmed = ($2::date is not null) where id = $1', [e.s.id, e.start, e.end]);
+        }
+      }
+    });
+    const clashes = await newClashes(rw.job_id, new Set(edits.map((e) => e.s.id)));
+    if (clashes.length) {
+      flash(res, warnFlash({ text: `Rework saved, with ${clashes.length === 1 ? 'a clash' : `${clashes.length} clashes`}: ${clashes.join('; ')}. It shows on Attention until it's sorted or OK'd.` }));
+    } else flash(res, 'Rework saved.');
+    res.redirect(backTo(req, `/jobs/${rw.job_id}#rw-${id}`));
   });
+
+  /** Hard clashes on a job that involve these steps, in words: "Rework: install starts before Rework: delivery (from Thu 04 Dec)". */
+  async function newClashes(jobId: number, ids: Set<number>): Promise<string[]> {
+    const [rows, cal] = await Promise.all([loadPlanRows(jobId), loadCalendar()]);
+    return violations(rows, cal).filter((v) => v.dep.hard && (ids.has(v.succ.id) || ids.has(v.pred.id))).map(clashWords);
+  }
 
   // Edit a rework task or a task added to one job: name, who, and its row. Dates move by dragging or Move….
   r.post('/steps/:id/edit', editor, async (req, res) => {
     const id = idParam(req);
     const s = (await pool.query('select id, job_id, kind, label, rework_id from steps where id = $1', [id])).rows[0];
     if (!s) throw new UserError('That step has gone.');
-    if (s.kind !== 'rework' && !s.label) throw new UserError("Standard steps keep their names. Only rework tasks and added tasks can be edited.");
+    const owner = String(req.body.owner ?? '').trim().slice(0, 40);
+    // A standard step keeps its name; who does it can change for this job only (George, 27 Nov 2026).
+    if (s.kind !== 'rework' && !s.label) {
+      await withPerson(me(req).id, (db) => db.query('update steps set owner = $2 where id = $1', [id, owner || KINDS[s.kind as StepKind].owner]));
+      flash(res, `${KINDS[s.kind as StepKind].label}: ${owner || KINDS[s.kind as StepKind].owner} on this job.`);
+      return res.redirect(backTo(req, `/jobs/${s.job_id}#s-${id}`));
+    }
     const label = String(req.body.label ?? '').trim().slice(0, 80);
     if (!label) throw new UserError('Give the task a name.');
-    const owner = String(req.body.owner ?? '').trim().slice(0, 40);
     await withPerson(me(req).id, async (db) => {
       if (s.kind === 'rework') {
         if (!isReworkCategory(req.body.area)) throw new UserError(`${label}: pick the category it sits in.`);
@@ -985,6 +1064,35 @@ export function routes(): express.Router {
     res.redirect(backTo(req, `/jobs/${s.job_id}`));
   });
 
+  // Ready to complete (George, 27 Nov 2026): one tap from the job's Steps.
+  r.post('/jobs/:id/complete', editor, async (req, res) => {
+    const id = idParam(req);
+    const job = (await pool.query('select client_name from jobs where id = $1', [id])).rows[0];
+    if (!job) throw new UserError("That job isn't in the hub.");
+    await withPerson(me(req).id, (db) => setJobStatus(db, id, 'complete'));
+    flash(res, `${job.client_name} marked complete. Set Status under Details to bring it back.`);
+    res.redirect(`/jobs/${id}`);
+  });
+
+  // A standard step this job doesn't need (George, 27 Nov 2026): hidden, undated, n/a on the Pipeline. Put back brings it back undated.
+  r.post('/steps/:id/not-needed', editor, async (req, res) => {
+    const id = idParam(req);
+    const s = (await pool.query('select job_id, kind, label, done_at from steps where id = $1', [id])).rows[0];
+    if (!s) throw new UserError('That step has gone.');
+    if (s.kind === 'rework' || s.label) throw new UserError('Only standard steps can be marked not needed. Delete an added task instead.');
+    const name = KINDS[s.kind as StepKind].label;
+    if (req.body.not_needed === '0') {
+      await withPerson(me(req).id, (db) => db.query('update steps set not_needed = false where id = $1', [id]));
+      flash(res, `${name} is back on this job, with no date yet.`);
+      return res.redirect(backTo(req, `/jobs/${s.job_id}#s-${id}`));
+    }
+    if (s.done_at) throw new UserError(`${name} is ticked done. Untick it first.`);
+    await withPerson(me(req).id, (db) => db.query(
+      'update steps set not_needed = true, start_date = null, end_date = null, confirmed = false, pinned = false where id = $1', [id]));
+    flash(res, `${name} marked not needed on this job.`);
+    res.redirect(backTo(req, `/jobs/${s.job_id}#steps`));
+  });
+
   r.post('/jobs/:id/delete', editor, async (req, res) => {
     const id = idParam(req);
     const job = (await pool.query('select client_name from jobs where id = $1', [id])).rows[0];
@@ -1027,7 +1135,7 @@ export function routes(): express.Router {
   r.post('/suggestions/act', editor, async (req, res) => {
     const act = String(req.body.act ?? '');
     const back = backTo(req, '/suggestions');
-    const m = /^(accept|decline|bt_wrong):(\d+)$/.exec(act);
+    const m = /^(accept|accept_anyway|decline|bt_wrong):(\d+)$/.exec(act);
     let todo: { id: number; action: Action }[] = [];
     if (m) todo = [{ id: Number(m[2]), action: m[1] as Action }];
     else if (act === 'accept-selected' || act === 'decline-selected') {

@@ -100,6 +100,21 @@ export interface StageCell {
  * An undated stage before one already done is "skipped": it happened without being recorded
  * (the imported jobs never had Drafting for contract ticked).
  */
+/**
+ * The leading digits of a job number (260727 of "260727- STAGE 2"), or null with none (George, 27 Nov 2026).
+ * Job numbers are six-digit dates, so a short placeholder ("2701XX") is padded: 270100.
+ */
+export function jobNumberKey(n: string | null | undefined): number | null {
+  const m = /^\s*(\d{1,15})/.exec(n ?? '');
+  return m ? Number(m[1].padEnd(6, '0')) : null;
+}
+/** Job-number order, oldest first; the same number keeps stage 1 before stage 2; no number goes last. */
+export function byJobNumber(a: { job_number?: string | null; client_name: string }, b: { job_number?: string | null; client_name: string }): number {
+  const ka = jobNumberKey(a.job_number), kb = jobNumberKey(b.job_number);
+  if (ka !== kb) return ka === null ? 1 : kb === null ? -1 : ka - kb;
+  return (a.job_number ?? '').localeCompare(b.job_number ?? '') || a.client_name.localeCompare(b.client_name);
+}
+
 export function stageCells(steps: StepRow[], weekMon: Iso, weekSun: Iso, today: Iso): StageCell[] {
   const std = steps.filter((s) => s.kind !== 'rework' && !s.label);
   const cells: StageCell[] = STAGES.map((st) => {

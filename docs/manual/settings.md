@@ -6,7 +6,7 @@ More → Settings (Editors). A menu of pages, each with a line saying where thin
 
 One card per person: name, email, role, **Can sign in**, **Gets emails**, **Runs stock**, **Owner** (owners only), and their **areas** as chips. Areas are the Board rows a person works in; they make up My day. Switch someone off rather than deleting them, so history keeps their name. **Add a person** at the bottom. **Installers** who sign in by a job link are listed separately with the jobs their links are on.
 
-Roles: **Editor** changes anything. **Doer** ticks steps, raises rework, flags, and on the floor counts, receives and picks. **Viewer** looks. The database enforces these, not just the screen.
+Roles: **Editor** changes anything. **Doer** ticks steps, flags problems (rework is raised by Editors, 27 Nov 2026), and on the floor counts, receives and picks. **Viewer** looks. The database enforces these, not just the screen.
 
 ## Capacity
 

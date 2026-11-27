@@ -15,7 +15,7 @@ Each asks the same question: what happens to the rest of the job?
 - **Only this one**: nothing else moves. For a date that was simply wrong.
 - **See every date first** opens the Reschedule screen with every date editable before anything saves.
 
-The move saves at once and confirms the dates it changed. If it would put a step before the one it waits for, nothing saves and the Reschedule screen opens with the clash; **Move anyway** if you mean it.
+The move saves at once and confirms the dates it changed. If it would put a step before the one it waits for, you stay on the page with an amber warning naming the clash and nothing has saved yet: **Move anyway** saves it (the job then shows on Attention until it's sorted or OK'd), **See every date** opens the Reschedule screen. The Reschedule screen goes back to wherever it was opened from, a rework included.
 
 If someone else moved the step while your page was open, the move is refused and says so; reload and look again.
 

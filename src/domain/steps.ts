@@ -233,3 +233,6 @@ export function siteStartFromJobNumber(jobNumber: string): Iso | null {
   const iso = `${y}-${m[2]}-${m[3]}`;
   return new Date(`${iso}T00:00:00Z`).toISOString().slice(0, 10) === iso ? iso : null;
 }
+
+/** What happened on a rework or a flag: room for a site manager's list (George, 27 Nov 2026; it was 200, and three notes were cut off). */
+export const NOTE_MAX = 1000;

@@ -6,7 +6,7 @@ More → Suggestions. The Buildertrend bot checks Buildertrend each weekday morn
 
 Each suggestion shows the hub's value and the proposed one, grouped by job, urgent first.
 
-- **Accept** applies it. A date is ticked Confirmed. If the hub has changed since the bot looked, it's marked "Couldn't apply" and nothing changes; look at the job and decide afresh.
+- **Accept** applies it. A date is ticked Confirmed. If the hub already shows what the bot proposes, Accept just closes it. If the hub has moved since the bot looked (someone moved the date by hand), the suggestion says what the hub shows now and offers **Use Buildertrend's date anyway** instead of Accept; nothing changes until you tap it, and it stays waiting.
 - **Decline**: the hub is right as it is.
 - **Buildertrend is wrong**: the hub is right and Buildertrend needs fixing. Recorded so the bot stops suggesting it.
 - Tick several and **Accept selected** or **Decline selected**.
