@@ -7,3 +7,7 @@ Only addresses under Settings → People can sign in. Five links in twenty minut
 Installers don't sign in; they get a link to one job. The factory TV opens with its own link.
 
 Add the hub to your phone's home screen (Share → Add to Home Screen on an iPhone, the browser menu on Android); it then opens like an app.
+
+**Staying signed in.** A sign-in lasts 90 days, and using the hub renews it, so a phone that opens the hub at least every couple of months never has to sign in again.
+
+**The hub on your home screen.** On an iPhone: open the hub in Safari, tap Share, then **Add to Home Screen**. On Android: open it in Chrome, tap the three dots, then **Add to Home screen**. The Aalbor Hub icon then opens the hub in one tap, already signed in.

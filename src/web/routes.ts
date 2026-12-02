@@ -24,6 +24,8 @@ import { readinessByJob, stockRoutes } from './stock.js';
 import { siteRoutes, siteScope } from './site.js';
 import { helpRoutes } from './help.js';
 import { loadInstallers, loadSiteLinks, loadSiteLogs } from '../db/site.js';
+import { loadFileSeen, loadUsage } from '../db/usage.js';
+import { usagePage } from '../views/usage.js';
 import { loadItems, loadMaterials, loadOnHand, loadOrders, stockContext } from '../db/stock.js';
 import { allocatedByItem, readiness } from '../domain/stock.js';
 import { weekHours } from '../domain/checks.js';
@@ -243,6 +245,13 @@ export function routes(): express.Router {
     res.send(page({ title: 'More', tab: 'more', person: me(req), flash: takeFlash(req, res), body }).value);
   });
 
+  // Usage (George, 2 Dec 2026): who opens the hub and what they do there. Owners only; nobody else is told it exists.
+  r.get('/usage', async (req, res) => {
+    if (!me(req).is_owner) return res.status(404).send(page({ title: 'Not found', tab: 'more', person: me(req), body: html`<p>There's nothing here. <a href="/more">More</a></p>` }).value);
+    const days = Number(req.query.days) === 28 ? 28 : 14;
+    res.send(page({ title: 'Usage', tab: 'more', person: me(req), body: usagePage(await loadUsage(today(), days)), sub: `Who opened the hub in the last ${days} days` }).value);
+  });
+
   // The header search: one match opens the job, more than one lists them (George, 7 Nov 2026).
   r.get('/find', async (req, res) => {
     const q = String(req.query.q ?? '').trim().slice(0, 80);
@@ -392,6 +401,7 @@ export function routes(): express.Router {
     const factoryDate = data.steps.find((s) => s.kind === 'factory' && !s.label)?.start_date ?? null;
     const body = jobPage({ person: me(req), today: b.t, ...data, list, history, decisions, templates, responsible, peopleNames: people.rows.map((p) => p.name), suggestionsPanel,
       issues, issueTypes, fromFlag: fromFlag ? { id: fromFlag.id, note: fromFlag.note } : null,
+      fileSeen: me(req).role === 'editor' ? { seen: await loadFileSeen(id), expect: siteLinks.filter((l) => !l.revoked_at).map((l) => ({ id: l.person_id, name: l.person_name })) } : undefined,
       site: { jobId: id, person: me(req), logs: siteLogs, links: siteLinks, appUrl: config.appUrl, installers, install: data.steps.find((s) => s.kind === 'install' && !s.label) },
       materials: { jobId: id, person: me(req), lines: materials, orders, items: stockItems, readiness: readiness(materials, orders, id), factoryDate, onHand, allocated: allocatedByItem(allMaterials) } });
     res.send(page({ title: 'One job', tab: 'job', person: me(req), flash: takeFlash(req, res), body, attention: attentionCount(b) }).value);
@@ -402,7 +412,7 @@ export function routes(): express.Router {
     const id = idParam(req);
     const data = await loadJob(id);
     if (!data) throw new UserError("That job isn't in the hub.");
-    res.send(jobSheet(data.job, data.steps, `${config.appUrl}/me?job=${id}`, me(req).name, today(), data.files).value);
+    res.send(jobSheet(data.job, data.steps, `${config.appUrl}/me?job=${id}&via=qr`, me(req).name, today(), data.files).value);
   });
 
   // ---------- Files on a job (George, 7 Nov 2026): Editors add and remove, everyone opens ----------

@@ -8,7 +8,7 @@ import type { FullJob, IssueRow, JobFile } from '../db/queries.js';
 import type { SiteLink, SiteLog } from '../db/site.js';
 import { currentFiles, fileLink } from './files.js';
 import { can, Person } from '../web/auth.js';
-import { previewBar } from './layout.js';
+import { homeScreen, previewBar } from './layout.js';
 import { morePhotos, photoInput } from './photos.js';
 
 const KIND_LABEL: Record<SiteLog['kind'], string> = { log: 'Daily log', missing: 'Missing', finished: 'Finished from the installer\'s side' };
@@ -49,7 +49,7 @@ export function sitePage(d: SiteView): Html {
   return html`<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${jobTitle(d.job)} · Site</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap">
-<link rel="stylesheet" href="/static/hub.css"><script src="/static/hub.js" defer></script></head>
+${homeScreen()}<link rel="stylesheet" href="/static/hub.css"><script src="/static/hub.js" defer></script></head>
 <body>${previewBar()}<div class="wrap site">
   <header class="top"><div style="display:flex;flex-direction:column;gap:4px;min-width:0"><div class="eyebrow">Aalbor Kitchens · Site</div><h1>${jobTitle(d.job)}</h1>
     <div class="muted">${d.job.job_number ? `Job ${d.job.job_number} · ` : ''}${d.job.scope || ''}</div></div>

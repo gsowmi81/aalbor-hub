@@ -27,3 +27,7 @@ Gus's My day shows **Needs your sign-off** when an installer has marked a job fi
 - Make someone an owner, or change an owner's record.
 - See and record who was responsible for a rework.
 - Make and revoke the Buildertrend bot's API tokens (Settings → Buildertrend bot).
+
+## Who is using the hub
+
+**More → Usage** (owners only) shows each person's last 14 or 28 days: when they were last seen, a square per day they opened the hub, visits and minutes, phone or computer, the screens they use most, how many of their steps they ticked themselves against how many someone else ticked for them, and flags and photos sent. Installers on a job link are listed separately. Underneath: every screen by how often it is opened, the ones nobody opens, and how people arrive (WhatsApp link, QR code, email). The Monday email to you and Gus carries a line per person for last week. What is recorded and for how long is on [What the hub records](/help/what-is-recorded).

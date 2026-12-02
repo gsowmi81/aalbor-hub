@@ -290,7 +290,7 @@ export function labelsPage(items: StockItem[], appUrl: string): Html {
   .print { position: fixed; right: 16px; bottom: 16px; padding: 12px 18px; font: 600 15px inherit; background: #14171C; color: #fff; border: 0; border-radius: 10px; cursor: pointer; }
   @media print { .print { display: none; } body { padding: 0; } }
 </style></head><body>
-<div class="grid">${items.map((i) => html`<div class="label">${qrSvg(`${appUrl}/stock/bin/${i.id}`)}<div><span class="bin">${i.bin || ''}</span><b>${i.name}</b><small>${[i.code, i.unit, i.supplier].filter(Boolean).join(' · ')}${i.minimum != null ? ` · min ${n(i.minimum)}` : ''}</small><small>Scan when it's running low</small></div></div>`)}</div>
+<div class="grid">${items.map((i) => html`<div class="label">${qrSvg(`${appUrl}/stock/bin/${i.id}?via=qr`)}<div><span class="bin">${i.bin || ''}</span><b>${i.name}</b><small>${[i.code, i.unit, i.supplier].filter(Boolean).join(' · ')}${i.minimum != null ? ` · min ${n(i.minimum)}` : ''}</small><small>Scan when it's running low</small></div></div>`)}</div>
 <button class="print" onclick="window.print()">Print</button>
 </body></html>`;
 }

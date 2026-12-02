@@ -7,6 +7,7 @@ import express from 'express';
 import { pool, withSystem } from '../db/pool.js';
 import { config } from '../config.js';
 import { sendSignInEmail } from './mail.js';
+import { isPreviewBot } from './visits.js';
 import { html } from './html.js';
 import { bare } from '../views/layout.js';
 
@@ -40,6 +41,7 @@ declare global {
 
 const COOKIE = 'hub_session';
 const SESSION_DAYS = 90;
+const RENEW_UNDER_DAYS = 60;
 const LINK_MINUTES = 20;
 
 const hash = (t: string) => crypto.createHash('sha256').update(t).digest('hex');
@@ -61,17 +63,26 @@ export function setCookie(res: Response, name: string, value: string, maxAgeSeco
 }
 
 /** Loads the signed-in person, if any. */
-export async function loadPerson(req: Request, _res: Response, next: NextFunction): Promise<void> {
+export async function loadPerson(req: Request, res: Response, next: NextFunction): Promise<void> {
   const t = readCookie(req, COOKIE);
   if (t) {
     const r = await pool.query(
       `select p.id, p.name, p.email, p.role, p.is_owner, p.areas, p.can_stock, p.link_only, s.job_id as job_scope,
+              s.expires_at < now() + make_interval(days => ${RENEW_UNDER_DAYS}) as renew,
               (select count(*)::int from suggestions where status = 'pending') as pending_suggestions
        from sessions s join people p on p.id = s.person_id
        where s.token_hash = $1 and s.expires_at > now() and p.active`,
       [hash(t)],
     );
-    if (r.rows[0]) req.person = r.rows[0];
+    if (r.rows[0]) {
+      const { renew, ...person } = r.rows[0];
+      req.person = person;
+      // A sign-in that is used never runs out (George, 2 Dec 2026): once a month it is pushed out to the full 90 days again.
+      if (renew) {
+        await withSystem((db) => db.query('update sessions set expires_at = now() + make_interval(days => $2) where token_hash = $1', [hash(t), SESSION_DAYS]));
+        setCookie(res, COOKIE, t, SESSION_DAYS * 86400);
+      }
+    }
   }
   next();
 }
@@ -206,13 +217,15 @@ export function authRoutes(): Router {
     const link = (await pool.query(`select l.id, l.job_id, l.person_id from site_links l join people p on p.id = l.person_id join jobs j on j.id = l.job_id
       where l.token = $1 and l.revoked_at is null and p.active and j.status <> 'cancelled'`, [t])).rows[0];
     if (!link) return res.status(404).send(bare('Site link', html`<h1>This link has stopped</h1><p>Ask the office for a new one.</p>`).value);
+    // WhatsApp and the like fetch a pasted link to draw its preview: that is not the installer opening it.
+    if (isPreviewBot(req.get('user-agent'))) return res.send(bare('Your site page', html`<h1>Aalbor Kitchens: your site page</h1><p>Plans, the daily log and photos for this job.</p>`).value);
     const s = token();
     await withSystem(async (db) => {
       await db.query(`insert into sessions (token_hash, person_id, expires_at, job_id) values ($1, $2, now() + make_interval(days => $3), $4)`, [hash(s), link.person_id, SESSION_DAYS, link.job_id]);
       await db.query('update site_links set last_used_at = now() where id = $1', [link.id]);
     });
     setCookie(res, COOKIE, s, SESSION_DAYS * 86400);
-    res.redirect('/site');
+    res.redirect(`/site?via=${req.query.via === 'wa' ? 'wa' : 'link'}`);
   });
 
   r.post('/logout', async (req, res) => {

@@ -1,7 +1,7 @@
 // Flag a problem (George, 7 Nov 2026): Jobman's job alert. A type with someone responsible, one
 // line, photos. Shown on Attention, the job and My day.
 import { html, Html } from '../web/html.js';
-import { fmtLong, sydneyDate } from '../domain/dates.js';
+import { fmtLong, fmtWhen, sydneyDate } from '../domain/dates.js';
 import { KINDS, NOTE_MAX, StepKind } from '../domain/steps.js';
 import type { IssueRow, IssueType } from '../db/queries.js';
 import { can, Person } from '../web/auth.js';
@@ -31,6 +31,18 @@ export function canAct(i: IssueRow, p: Person): boolean {
   return can(p, 'editor') || i.responsible === p.id || i.raised_by === p.id;
 }
 
+/** Seen by (George, 2 Dec 2026): has the person responsible opened it, and has whoever raised it seen the answer. For the office. */
+function seenLine(i: IssueRow): Html {
+  if (i.status !== 'fixed') {
+    if (!i.responsible || i.responsible === i.raised_by) return html``;
+    const who = (i.responsible_name ?? '').split(' ')[0];
+    return i.seen_at ? html`<div class="muted small seenby">Seen by ${who} ${fmtWhen(i.seen_at)}.</div>` : html`<div class="small seenby"><span class="nodate">Not seen by ${who} yet.</span></div>`;
+  }
+  if (!i.raised_by || !i.closed_at) return html``;
+  const who = (i.raised_by_name ?? '').split(' ')[0];
+  return i.answer_seen_at ? html`<div class="muted small seenby">${who} saw the answer ${fmtWhen(i.answer_seen_at)}.</div>` : html`<div class="muted small seenby">${who} hasn't seen the answer yet.</div>`;
+}
+
 /** An open rework on the flag's job, to close the flag against (George, 27 Nov 2026). */
 export interface OpenRework { id: number; cause: string | null; note: string }
 
@@ -44,6 +56,7 @@ export function issueItem(i: IssueRow, person: Person, back: string, showJob = t
     </div>
     <div>${showJob ? html`<a href="/jobs/${i.job_id}${i.step_id ? `#s-${i.step_id}` : ''}" style="color:inherit;font-weight:600">${i.client_name}${i.suburb ? ` · ${i.suburb}` : ''}</a>${step ? ` · ${step}` : ''}: ` : step ? html`<span class="muted">${step}: </span>` : ''}<span class="rwnote">${i.note}</span></div>
     ${i.photo_ids.length ? html`<div class="photos">${i.photo_ids.map((pid) => html`<a href="/issues/${i.id}/photos/${pid}" target="_blank" rel="noopener"><img src="/issues/${i.id}/photos/${pid}" alt="Photo on the flag" loading="lazy"></a>`)}</div>` : ''}
+    ${can(person, 'editor') ? seenLine(i) : ''}
     ${i.status !== 'fixed' && (i.raised_by === person.id || can(person, 'editor')) ? morePhotos(`/issues/${i.id}/photos`, back, i.photo_ids.length) : ''}
     ${i.status === 'fixed' ? html`<div class="muted small">Fixed by ${i.closed_by_name ?? 'someone'}${i.closed_at ? ` on ${fmtLong(sydneyDate(i.closed_at))}` : ''}${i.close_note ? `: ${i.close_note}` : ''}${i.rework_id ? html` · <a href="/jobs/${i.job_id}#rw-${i.rework_id}">see the rework</a>` : ''}</div>` : ''}
     ${act ? html`<div class="acts">

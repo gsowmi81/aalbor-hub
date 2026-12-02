@@ -44,6 +44,8 @@ export interface JobPageData {
   stepPhotos: Map<number, number[]>;
   /** Files on the job, every version (George, 7 Nov 2026). */
   files: JobFile[];
+  /** Who has opened each file, and the installers on a link who should (George, 2 Dec 2026). */
+  fileSeen?: import('./files.js').FileSeen;
   /** The site log and installer links (George, 7 Nov 2026). */
   site: Parameters<typeof siteSection>[0];
   /** Materials and where they stand (George, 7 Nov 2026). */
@@ -251,7 +253,7 @@ export function jobPage(d: JobPageData): Html {
   </section>
 
   ${materialsPanel(d.materials)}
-  ${filesPanel({ jobId: job.id, files: d.files, person, back: `/jobs/${job.id}#files` })}
+  ${filesPanel({ jobId: job.id, files: d.files, person, back: `/jobs/${job.id}#files`, seen: d.fileSeen })}
   ${issuesPanel({ jobId: job.id, issues: d.issues, person, types: d.issueTypes, back: `/jobs/${job.id}#flags`, reworks: d.rework.filter((r) => !r.closed_on) })}
   ${siteSection(d.site)}
   ${editor ? tasksPanel(d, std.filter((s) => s.label)) : ''}

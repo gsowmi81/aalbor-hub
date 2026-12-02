@@ -212,6 +212,9 @@ export interface IssueRow {
   step_kind: string | null;
   step_label: string | null;
   photo_ids: number[];
+  /** When the person responsible first opened a screen that shows it (George, 2 Dec 2026), and when whoever raised it first saw the answer. */
+  seen_at: string | null;
+  answer_seen_at: string | null;
 }
 
 export async function loadIssueTypes(): Promise<IssueType[]> {
@@ -222,7 +225,9 @@ export async function loadIssueTypes(): Promise<IssueType[]> {
 const ISSUE_SQL = `select i.id, i.job_id, i.step_id, i.type_key, t.label as type_label, t.responsible, rp.name as responsible_name,
     i.note, i.raised_by, p.name as raised_by_name, i.raised_at, i.status, i.closed_at, cp.name as closed_by_name, i.close_note, i.rework_id,
     j.client_name, j.suburb, s.kind as step_kind, s.label as step_label,
-    coalesce((select array_agg(ph.id order by ph.id) from issue_photos ph where ph.issue_id = i.id), '{}') as photo_ids
+    coalesce((select array_agg(ph.id order by ph.id) from issue_photos ph where ph.issue_id = i.id), '{}') as photo_ids,
+    (select min(v.at) from visits v where v.person_id = t.responsible and v.at > i.raised_at and (v.job_id = i.job_id or v.screen in ('Attention', 'My day', 'My sites'))) as seen_at,
+    (select min(v.at) from visits v where v.person_id = i.raised_by and v.at > i.closed_at and (v.job_id = i.job_id or v.screen in ('Attention', 'My day', 'My sites', 'Site page'))) as answer_seen_at
   from issues i join issue_types t on t.key = i.type_key join jobs j on j.id = i.job_id
   left join people p on p.id = i.raised_by left join people rp on rp.id = t.responsible left join people cp on cp.id = i.closed_by
   left join steps s on s.id = i.step_id`;

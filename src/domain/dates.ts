@@ -143,3 +143,8 @@ export class Calendar {
     return n;
   }
 }
+
+/** A moment as "Tue 01 Dec 07:04", Sydney time. */
+export function fmtWhen(ts: string): string {
+  return `${fmtShort(sydneyDate(ts))} ${new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ts))}`;
+}

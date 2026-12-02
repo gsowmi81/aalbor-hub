@@ -13,9 +13,11 @@ import { isMine } from '../views/me.js';
 import { sendEmail } from './mail.js';
 import type { Person } from './auth.js';
 import { esc } from './html.js';
+import { loadUsage } from '../db/usage.js';
+import { purgeVisits } from './visits.js';
 
 export interface Nudge {
-  kind: 'week' | 'overdue' | 'flag' | 'materials';
+  kind: 'week' | 'overdue' | 'flag' | 'materials' | 'usage';
   to: { id: number; name: string; email: string };
   subject: string;
   lines: string[];
@@ -45,7 +47,7 @@ export async function overdueNudges(today: Iso): Promise<Nudge[]> {
       kind: 'overdue', to: p,
       subject: `Hub: ${mine.length} ${mine.length === 1 ? 'step is' : 'steps are'} overdue`,
       lines: mine.map((s) => stepLine(s, jobTitle(live.get(s.job_id)!))),
-      link: `${config.appUrl}/me`, linkText: 'Open My day',
+      link: `${config.appUrl}/me?via=email`, linkText: 'Open My day',
     });
   }
   return out;
@@ -73,10 +75,36 @@ export async function weekNudges(today: Iso): Promise<Nudge[]> {
       kind: 'week', to: p,
       subject: `Hub: your week from ${fmtShort(mon)}${late.length ? ` (${late.length} overdue)` : ''}`,
       lines: [...late.map((s) => `Overdue, ${stepLine(s, jobTitle(live.get(s.job_id)!))}`), ...week.map((s) => stepLine(s, jobTitle(live.get(s.job_id)!))), ...(installs.length ? ['', 'Installs finished last week:', ...installs] : [])],
-      link: `${config.appUrl}/me`, linkText: 'Open My day',
+      link: `${config.appUrl}/me?via=email`, linkText: 'Open My day',
     });
   }
   return out;
+}
+
+/**
+ * Monday, to the owners only (George, 2 Dec 2026): a line per person on last week's use of the hub.
+ * It goes to George and Gus whatever their "Gets emails" tick says; nobody else ever gets it.
+ */
+export async function usageNudges(today: Iso): Promise<Nudge[]> {
+  const mon = mondayOf(today);
+  const u = await loadUsage(addDays(mon, -1), 7);
+  const owners = (await pool.query(`select id, name, email from people where active and is_owner and not link_only order by name`)).rows as { id: number; name: string; email: string }[];
+  const lines = u.people.filter((p) => !p.link_only && p.role !== 'viewer').map((p) => {
+    const days = p.days.filter(Boolean).length;
+    const first = p.name.split(' ')[0];
+    const bits = [days ? `in on ${days} of 7 days, ${p.visits} ${p.visits === 1 ? 'visit' : 'visits'} (${p.minutes} min)` : 'did not open the hub'];
+    if (p.role === 'doer' && (p.ticked || p.tickedByOthers)) bits.push(`ticked ${p.ticked} of their ${p.ticked + p.tickedByOthers} steps (${p.tickedByOthers} ticked by someone else)`);
+    if (p.flags) bits.push(`${p.flags} ${p.flags === 1 ? 'flag' : 'flags'}`);
+    if (p.photos) bits.push(`${p.photos} ${p.photos === 1 ? 'photo' : 'photos'}`);
+    return `${first}: ${bits.join(', ')}.`;
+  });
+  if (!lines.length) return [];
+  return owners.map((o) => ({
+    kind: 'usage' as const, to: o,
+    subject: `Hub: who used it last week (${fmtShort(u.from)} to ${fmtShort(u.to)})`,
+    lines,
+    link: `${config.appUrl}/usage?via=email`, linkText: 'Open Usage',
+  }));
 }
 
 /** A flagged problem: the person responsible for its type and every Editor, except whoever raised it. */
@@ -88,7 +116,7 @@ export async function flagNudges(issue: IssueRow): Promise<Nudge[]> {
     kind: 'flag', to: p,
     subject: `Hub flag: ${issue.type_label} on ${issue.client_name}`,
     lines: [`${title}${issue.step_label || issue.step_kind ? `, ${issue.step_label || issue.step_kind}` : ''}`, `${issue.raised_by_name ?? 'Someone'} says: ${issue.note}`, issue.responsible_name ? `Responsible: ${issue.responsible_name}` : 'No one is set as responsible for this type yet (Settings → Flag types).', issue.photo_ids.length ? `${issue.photo_ids.length} ${issue.photo_ids.length === 1 ? 'photo' : 'photos'} attached.` : ''].filter(Boolean),
-    link: `${config.appUrl}/attention#i-${issue.id}`, linkText: 'Open it on Attention',
+    link: `${config.appUrl}/attention?via=email#i-${issue.id}`, linkText: 'Open it on Attention',
   }));
 }
 
@@ -100,7 +128,7 @@ export async function materialsInNudges(step: StepRow, job: { client_name: strin
     kind: 'materials', to: p,
     subject: `Hub: materials in for ${job.client_name}`,
     lines: [`${jobTitle(job)}: materials are in. The factory can start.`],
-    link: `${config.appUrl}/jobs/${job.id}#steps`, linkText: 'Open the job',
+    link: `${config.appUrl}/jobs/${job.id}?via=email#steps`, linkText: 'Open the job',
   }));
 }
 
@@ -131,7 +159,7 @@ export async function deliverAll(nudges: Nudge[]): Promise<number> {
 export async function dailyNudges(today: Iso): Promise<Nudge[]> {
   const g = dayOfWeek(today);
   if (g === 0 || g === 6) return [];
-  return [...(g === 1 ? await weekNudges(today) : []), ...(await overdueNudges(today))];
+  return [...(g === 1 ? [...(await weekNudges(today)), ...(await usageNudges(today))] : []), ...(await overdueNudges(today))];
 }
 
 /**
@@ -148,6 +176,8 @@ export async function runDaily(today: Iso, force = false): Promise<number | null
     return (r.rowCount ?? 0) > 0;
   });
   if (!claimed) return null;
+  // Visits are kept twelve months (George, 2 Dec 2026); older weeks stay as totals.
+  await purgeVisits().catch((err) => console.error('[visits] purge failed', err));
   const sent = await deliverAll(await dailyNudges(today));
   await withSystem((db) => db.query(`update digest_runs set sent = $2, ran_at = now() where day = $1 and kind = 'daily'`, [today, sent]));
   return sent;

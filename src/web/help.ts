@@ -24,7 +24,7 @@ const DIR = (() => {
 export const MANUAL: { part: string; pages: string[] }[] = [
   { part: 'Your week in the hub', pages: ['owner', 'office', 'factory', 'site-manager', 'installer', 'viewer'] },
   { part: 'The screens', pages: ['board', 'pipeline', 'attention', 'my-day', 'job', 'jobs', 'rework', 'load', 'suggestions', 'new-job', 'find-and-more', 'settings', 'stock', 'stock-items', 'order-list', 'count-and-offcuts', 'bins', 'site-page', 'job-sheet', 'factory-tv'] },
-  { part: 'How things are done', pages: ['signing-in', 'job-start-to-finish', 'moving-dates', 'rework-flow', 'flags', 'materials', 'weekly-stock', 'monday-morning', 'emails', 'words'] },
+  { part: 'How things are done', pages: ['signing-in', 'job-start-to-finish', 'moving-dates', 'rework-flow', 'flags', 'materials', 'weekly-stock', 'monday-morning', 'emails', 'what-is-recorded', 'words'] },
 ];
 const ALL = MANUAL.flatMap((p) => p.pages);
 

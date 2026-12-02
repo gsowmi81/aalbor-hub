@@ -152,6 +152,7 @@ export function morePage(d: { person: Person; waiting: number }): Html {
     ${link('/suggestions', 'Suggestions', 'What the Buildertrend bot found', d.waiting)}
     ${editor ? link('/jobs/new', 'New job', 'One date, every other date proposed') : ''}
     ${editor ? link('/settings', 'Settings', 'People, capacity, job types, blocked days, emails') : ''}
+    ${d.person.is_owner ? link('/usage', 'Usage', 'Who opens the hub, how often, and what they do there') : ''}
     ${link('/export.xlsx', 'Spreadsheet', 'Download jobs, steps and rework')}
     ${link('/help', 'Manual', 'How the hub works, screen by screen')}
   </div>`;

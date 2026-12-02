@@ -1158,7 +1158,7 @@ describe('the site link and the site log (George, 7 Nov 2026)', () => {
   it('the link opens one job and nothing else', async () => {
     const r = await fetch(base + link, { redirect: 'manual' });
     expect(r.status).toBe(302);
-    expect(r.headers.get('location')).toBe('/site');
+    expect(r.headers.get('location')).toBe('/site?via=link');
     cookie = (r.headers.get('set-cookie') ?? '').split(';')[0];
     expect(cookie.startsWith('hub_session=')).toBe(true);
     const site = await asInstaller('GET', '/site');
@@ -1480,6 +1480,117 @@ describe('round five (George, 2 Dec 2026)', () => {
   const post = async (path: string, who: string, m: { body: Buffer; type: string }, extra: Record<string, string> = {}) =>
     fetch(base + path, { method: 'POST', headers: { Origin: base, Cookie: `hub_session=${tokens[who]}`, 'Content-Type': m.type, ...extra }, body: m.body, redirect: 'manual' });
   const liveJob = async () => (await one(`select id from jobs where status = 'live' order by id limit 1`)).id as number;
+
+  describe('who opens what', () => {
+    const visits = async (who: string) => (await pool.query('select screen, job_id, file_id, device, via from visits where person_id = $1 order by id', [ids[who]])).rows;
+    const settle = () => new Promise((r) => setTimeout(r, 150));
+
+    it('records each screen opened: who, which job, phone or computer, and how they got there', async () => {
+      await withSystem((db) => db.query('delete from visits'));
+      const job = await liveJob();
+      await req('GET', '/board', 'Angela');
+      await fetch(`${base}/jobs/${job}`, { headers: { Cookie: `hub_session=${tokens.Angela}`, 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' } });
+      await req('GET', `/me?job=${job}&via=qr`, 'Angela');
+      await req('GET', '/attention?via=wa', 'Angela');
+      // Not screens: a redirect, a photo, a page fetched by hub.js to refresh after a save, a form post.
+      await req('GET', '/jobs/last', 'Angela');
+      await fetch(`${base}/board`, { headers: { Cookie: `hub_session=${tokens.Angela}`, 'X-Hub-Live': '1' } });
+      await req('POST', '/steps/1/done', 'Angela', { done: '1' });
+      await settle();
+      expect(await visits('Angela')).toEqual([
+        { screen: 'Board', job_id: null, file_id: null, device: 'computer', via: 'direct' },
+        { screen: 'One job', job_id: job, file_id: null, device: 'phone', via: 'direct' },
+        { screen: 'Job from the sheet', job_id: job, file_id: null, device: 'computer', via: 'qr' },
+        { screen: 'Attention', job_id: null, file_id: null, device: 'computer', via: 'whatsapp' },
+      ]);
+      // Nobody but the system writes visits.
+      await expect(withPerson(ids.George, (db) => db.query('delete from visits'))).rejects.toThrow();
+    });
+
+    it('a plan opened is recorded against the file, and the job says who has and has not opened it', async () => {
+      const job = await liveJob();
+      const boundary = 'hubfile';
+      const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\nproduction_plans\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="plans.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4 test\r\n--${boundary}--\r\n`)]);
+      await fetch(`${base}/jobs/${job}/files`, { method: 'POST', headers: { Origin: base, Cookie: `hub_session=${tokens.Christine}`, 'Content-Type': `multipart/form-data; boundary=${boundary}` }, body, redirect: 'manual' });
+      const f = await one(`select id from job_files where job_id = $1 and kind = 'production_plans' order by version desc limit 1`, [job]);
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toContain('Nobody has opened it yet.');
+      await req('GET', `/jobs/${job}/files/${f.id}`, 'Phil');
+      await settle();
+      expect((await visits('Phil')).at(-1)).toMatchObject({ screen: 'File', job_id: job, file_id: f.id });
+      const page = (await req('GET', `/jobs/${job}`, 'Christine')).text;
+      expect(page).toMatch(/Opened by Phil \w{3} \d\d \w{3} \d\d:\d\d/);
+      // Doers and Viewers aren't shown who opened what.
+      expect((await req('GET', `/jobs/${job}`, 'Phil')).text).not.toContain('Opened by Phil');
+    });
+
+    it('a flag shows the office whether the person responsible has seen it, and whether the answer was seen', async () => {
+      const job = await liveJob();
+      await withSystem((db) => db.query(`update issue_types set responsible = $1 where key = 'site_not_ready'`, [ids.Gus]));
+      await req('POST', '/issues', 'Phil', { job_id: String(job), type: 'site_not_ready', note: 'Floor not laid, seen-by test' });
+      const i = await one(`select id from issues where note = 'Floor not laid, seen-by test'`);
+      expect((await req('GET', '/attention', 'Christine')).text).toContain('Not seen by Gus yet.');
+      await req('GET', '/me', 'Gus');
+      await settle();
+      expect((await req('GET', '/attention', 'Christine')).text).toMatch(/Seen by Gus \w{3} \d\d \w{3}/);
+      expect((await req('GET', '/me', 'Gus')).text).not.toContain('Seen by Gus');
+      await req('POST', `/issues/${i.id}/status`, 'Gus', { status: 'fixed', note: 'Booked the floor' });
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toContain("Phil hasn't seen the answer yet.");
+      await req('GET', `/jobs/${job}`, 'Phil');
+      await settle();
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toMatch(/Phil saw the answer \w{3} \d\d/);
+    });
+
+    it('Usage is for owners only, and nobody else is told it exists', async () => {
+      const page = await req('GET', '/usage', 'George');
+      expect(page.status).toBe(200);
+      for (const t of ['Angela', 'Phil', 'Not opened by anyone', 'Scanned a QR code', 'From a WhatsApp link', 'On a phone']) expect(page.text).toContain(t);
+      expect((await req('GET', '/usage?days=28', 'Gus')).status).toBe(200);
+      for (const who of ['Christine', 'Phil', 'Angela']) {
+        expect((await req('GET', '/usage', who)).status).toBe(404);
+        expect((await req('GET', '/more', who)).text).not.toContain('/usage');
+      }
+      expect((await req('GET', '/more', 'George')).text).toContain('/usage');
+      const { loadUsage } = await import('../src/db/usage.js');
+      const u = await loadUsage(todaySydney());
+      const angela = u.people.find((p) => p.name === 'Angela')!;
+      expect(angela.days.at(-1)).toBeGreaterThanOrEqual(4);
+      expect(angela.visits).toBe(1);
+      expect(angela.minutes).toBeGreaterThanOrEqual(1);
+      expect(angela.top[0].n).toBeGreaterThanOrEqual(1);
+      expect(u.screens.find((s) => s.screen === 'Load')!.opens).toBe(0);
+    });
+
+    it('the Monday usage email goes to the owners only; detail older than twelve months becomes weekly totals', async () => {
+      const { usageNudges } = await import('../src/web/nudges.js');
+      const { purgeVisits } = await import('../src/web/visits.js');
+      const mon = addDays(mondayOf(todaySydney()), 7);
+      const out = await usageNudges(mon);
+      expect(out.map((n) => n.to.name).sort()).toEqual(['George', 'Gus']);
+      expect(out[0].lines.some((l) => l.startsWith('Phil: in on 1 of 7 days'))).toBe(true);
+      expect(out[0].lines.some((l) => l.startsWith('Angela'))).toBe(false); // Viewers aren't listed
+      await withSystem((db) => db.query(`insert into visits (person_id, at, screen, path) values ($1, now() - interval '13 months', 'Board', '/board'), ($1, now() - interval '13 months', 'Board', '/board')`, [ids.Phil]));
+      expect(await purgeVisits()).toBe(2);
+      expect(await one('select opens, days from visit_weeks where person_id = $1', [ids.Phil])).toEqual({ opens: 2, days: 1 });
+    });
+
+    it('a sign-in that is used renews itself; a link preview never opens an installer link', async () => {
+      const hash = crypto.createHash('sha256').update(tokens.Angela).digest('hex');
+      await withSystem((db) => db.query(`update sessions set expires_at = now() + interval '10 days' where token_hash = $1`, [hash]));
+      const r = await fetch(`${base}/more`, { headers: { Cookie: `hub_session=${tokens.Angela}` } });
+      expect(r.headers.get('set-cookie') ?? '').toContain('hub_session=');
+      expect((await one(`select expires_at > now() + interval '80 days' as ok from sessions where token_hash = $1`, [hash])).ok).toBe(true);
+      const again = await fetch(`${base}/more`, { headers: { Cookie: `hub_session=${tokens.Angela}` } });
+      expect(again.headers.get('set-cookie') ?? '').not.toContain('hub_session=');
+      const job = await liveJob();
+      await req('POST', `/jobs/${job}/site-links`, 'George', { name: 'Preview Test Installer' });
+      const l = await one(`select l.id, l.token from site_links l join people p on p.id = l.person_id where p.name = 'Preview Test Installer'`);
+      const before = (await one('select count(*)::int as n from sessions')).n;
+      const bot = await fetch(`${base}/site/go/${l.token}`, { headers: { 'User-Agent': 'WhatsApp/2.23.20.0' }, redirect: 'manual' });
+      expect(bot.status).toBe(200);
+      expect((await one('select count(*)::int as n from sessions')).n).toBe(before);
+      expect((await one('select last_used_at from site_links where id = $1', [l.id])).last_used_at).toBeNull();
+    });
+  });
 
   describe('photos: twelve in one go, one at a time, more after', () => {
     it('a flag takes twelve photos in one send and refuses thirteen', async () => {

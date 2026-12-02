@@ -15,11 +15,18 @@ const ASSET_VERSION = (process.env.RENDER_GIT_COMMIT ?? String(Date.now())).slic
 
 const FONTS = 'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap';
 
+/**
+ * The hub as an icon on a phone's home screen (George, 2 Dec 2026). It opens in the phone's own browser, not as a
+ * separate app, on purpose: the emailed sign-in link opens in the browser, and an app would not share that sign-in.
+ */
+export const homeScreen = (): Html => html`<link rel="manifest" href="/static/manifest.webmanifest"><link rel="apple-touch-icon" href="/static/icons/icon-180.png"><link rel="icon" href="/static/icons/icon-192.png"><meta name="theme-color" content="#14171C">`;
+
 function head(title: string): Html {
   return html`<!doctype html><html lang="en-AU"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${title} · ${config.preview ? 'Hub preview' : 'Aalbor Hub'}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="${FONTS}">
+${homeScreen()}
 <link rel="stylesheet" href="/static/hub.css?v=${ASSET_VERSION}">
 <script src="/static/hub.js?v=${ASSET_VERSION}" defer></script>
 </head>`;

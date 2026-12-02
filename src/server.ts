@@ -11,6 +11,7 @@ import { bare } from './views/layout.js';
 import { apiRoutes } from './web/api.js';
 import { html } from './web/html.js';
 import { startScheduler } from './web/nudges.js';
+import { trackVisits } from './web/visits.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = [path.resolve(here, '../public'), path.resolve(here, '../../public')].find((d) => fs.existsSync(d))!;
@@ -40,6 +41,8 @@ export function createApp(): express.Express {
   // The factory TV: a link key instead of a sign-in (George, 7 Nov 2026).
   app.use(tvRoutes());
   app.use(requireSignIn);
+  // Who opens what (George, 2 Dec 2026).
+  app.use(trackVisits);
   app.use(routes());
 
   app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {

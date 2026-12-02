@@ -504,3 +504,9 @@ textarea { min-height: 80px; padding: 10px; resize: vertical; }
 .morephotos { display: flex; gap: 6px; align-items: center; }
 .morephotos.auto .nojs { display: none; }
 .morephotos label.btn { cursor: pointer; position: relative; }
+/* Usage (2 Dec 2026): a square per day, darker the more screens were opened. */
+.ustrip { display: inline-flex; gap: 2px; vertical-align: middle; }
+.ustrip i { width: 9px; height: 16px; border-radius: 2px; background: var(--line); display: inline-block; }
+.ustrip i.d1 { background: #9CC3A5; } .ustrip i.d2 { background: #4E9A63; } .ustrip i.d3 { background: #1F6B38; }
+table.usage tr.quiet td.full strong { color: var(--over); }
+.seenby { margin-top: 2px; }

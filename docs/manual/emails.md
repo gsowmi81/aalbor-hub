@@ -1,11 +1,12 @@
 # The emails
 
-Four fixed ones; there is no email builder.
+Five fixed ones; there is no email builder.
 
 | When | Who | What |
 |---|---|---|
 | Weekdays 7 am | Whoever owns a step that went overdue since the last working day | Your overdue steps |
 | Mondays 7 am | Everyone with steps | Your week; Editors also get the installs finished last week |
+| Mondays 7 am | George and Gus only | Who used the hub last week, a line per person (it goes whatever their Gets emails tick says) |
 | As it happens | The person responsible and the Editors | A flag |
 | As it happens | The factory | Materials in, ticked |
 
