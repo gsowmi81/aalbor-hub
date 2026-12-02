@@ -5,6 +5,7 @@ import { fmtLong, sydneyDate } from '../domain/dates.js';
 import { KINDS, NOTE_MAX, StepKind } from '../domain/steps.js';
 import type { IssueRow, IssueType } from '../db/queries.js';
 import { can, Person } from '../web/auth.js';
+import { morePhotos, photoInput } from './photos.js';
 
 /** The form, in a details box. Multipart, so photos come along; the page shrinks them first. */
 export function flagForm(opts: { jobId: number; stepId?: number | null; types: IssueType[]; back: string; label?: string; open?: boolean }): Html {
@@ -17,7 +18,7 @@ export function flagForm(opts: { jobId: number; stepId?: number | null; types: I
         <label class="f">What's wrong<select name="type" required><option value="">Pick one</option>${opts.types.filter((t) => t.active).map((t) => html`<option value="${t.key}">${t.label}${t.responsible_name ? ` (${t.responsible_name})` : ''}</option>`)}</select></label>
       </div>
       <label class="f">What you found (a line, or a list)<textarea class="note" name="note" required maxlength="${NOTE_MAX}" placeholder="e.g. Short 2 sheets of Classic White" id="${id}-note"></textarea></label>
-      <label class="f">Photos (up to 4)<input type="file" name="photo" accept="image/*" multiple></label>
+      ${photoInput()}
       <span class="muted small">It goes to whoever looks after that kind of problem, and to George and Christine, and shows on Attention until it's fixed.</span>
       <div class="acts"><button class="btn primary" type="submit">Send the flag</button></div>
     </form></details>`;
@@ -43,6 +44,7 @@ export function issueItem(i: IssueRow, person: Person, back: string, showJob = t
     </div>
     <div>${showJob ? html`<a href="/jobs/${i.job_id}${i.step_id ? `#s-${i.step_id}` : ''}" style="color:inherit;font-weight:600">${i.client_name}${i.suburb ? ` · ${i.suburb}` : ''}</a>${step ? ` · ${step}` : ''}: ` : step ? html`<span class="muted">${step}: </span>` : ''}<span class="rwnote">${i.note}</span></div>
     ${i.photo_ids.length ? html`<div class="photos">${i.photo_ids.map((pid) => html`<a href="/issues/${i.id}/photos/${pid}" target="_blank" rel="noopener"><img src="/issues/${i.id}/photos/${pid}" alt="Photo on the flag" loading="lazy"></a>`)}</div>` : ''}
+    ${i.status !== 'fixed' && (i.raised_by === person.id || can(person, 'editor')) ? morePhotos(`/issues/${i.id}/photos`, back, i.photo_ids.length) : ''}
     ${i.status === 'fixed' ? html`<div class="muted small">Fixed by ${i.closed_by_name ?? 'someone'}${i.closed_at ? ` on ${fmtLong(sydneyDate(i.closed_at))}` : ''}${i.close_note ? `: ${i.close_note}` : ''}${i.rework_id ? html` · <a href="/jobs/${i.job_id}#rw-${i.rework_id}">see the rework</a>` : ''}</div>` : ''}
     ${act ? html`<div class="acts">
       ${i.status === 'open' ? html`<form method="post" action="/issues/${i.id}/status"><input type="hidden" name="status" value="looking"><input type="hidden" name="back" value="${back}"><button class="btn small" type="submit">Looking at it</button></form>` : ''}

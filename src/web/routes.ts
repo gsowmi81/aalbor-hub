@@ -34,7 +34,8 @@ import { appSetting, findJobs, loadCapacity, loadIssue, loadIssues, loadIssueTyp
 import { loadByDay } from '../domain/checks.js';
 import { loadPage } from '../views/load.js';
 import { issueItem } from '../views/issues.js';
-import { readMultipart } from './upload.js';
+import { MAX_PHOTOS, photosFollow, readMultipart } from './upload.js';
+import { addPhotos } from './photos.js';
 import { dailyNudges, deliverAll, flagNudges, lastRuns, materialsInNudges, runDaily } from './nudges.js';
 import { checkUrl } from '../db/edits.js';
 import { PEOPLE_AREAS } from '../domain/steps.js';
@@ -481,6 +482,7 @@ export function routes(): express.Router {
       for (const f of files) await db.query('insert into issue_photos (issue_id, content_type, bytes, size) values ($1, $2, $3, $4)', [r2.rows[0].id, f.contentType, f.bytes, f.bytes.length]);
       return r2.rows[0].id as number;
     });
+    photosFollow(res, fields, `/issues/${id}/photos`);
     const issue = await loadIssue(id);
     const sent = issue ? await deliverAll(await flagNudges(issue)) : 0;
     flash(res, `Flag sent${issue?.responsible_name ? ` to ${issue.responsible_name}` : ''}${sent ? ` (${sent} ${sent === 1 ? 'email' : 'emails'})` : ''}. It stays on Attention until it's fixed.`);
@@ -498,6 +500,16 @@ export function routes(): express.Router {
     await withPerson(me(req).id, (db) => db.query('update issues set status = $2, close_note = case when $2 = $3 then $4 else close_note end where id = $1', [id, status, 'fixed', note]));
     flash(res, status === 'fixed' ? 'Flag marked fixed.' : status === 'looking' ? "Marked as being looked at." : 'Flag reopened.');
     res.redirect(backTo(req, '/attention'));
+  });
+
+  // More photos on a flag (George, 2 Dec 2026): whoever raised it, or an Editor, while it's open. The database checks the same.
+  r.post('/issues/:id/photos', doer, async (req, res) => {
+    const id = idParam(req);
+    const i = await loadIssue(id);
+    if (!i || (me(req).job_scope && i.job_id !== me(req).job_scope)) throw new UserError('That flag has gone.');
+    if (i.status === 'fixed') throw new UserError('That flag is fixed. Raise a new one for anything else.');
+    if (me(req).role !== 'editor' && i.raised_by !== me(req).id) throw new UserError('Only whoever raised a flag, or the office, adds photos to it.');
+    await addPhotos(req, res, { table: 'issue_photos', id, personId: me(req).id, back: `/jobs/${i.job_id}#i-${id}`, flash });
   });
 
   // A flag that a rework already covers (George, 27 Nov 2026): close it, linked to that rework.
@@ -738,17 +750,18 @@ export function routes(): express.Router {
     const s = (await pool.query(`select s.id, s.job_id, s.kind, s.rework_id, s.rework_area, s.label, s.start_date, s.end_date, s.confirmed, s.owner, s.done_at, s.pinned, s.hours,
       j.client_name, j.suburb from steps s join jobs j on j.id = s.job_id where s.id = $1`, [id])).rows[0];
     if (!s) throw new UserError('That step has gone.');
-    // Install cabinets (George, 7 Nov 2026; R13): gaps adjusted? site left clean? and up to three photos.
+    // Install cabinets (George, 7 Nov 2026; R13): gaps adjusted? site left clean? and photos.
     const yn = (v: unknown) => (v === '1' ? true : v === '0' ? false : null);
     const answers = asksOnDone(s) ? { gaps_adjusted: yn(fields.gaps), site_clean: yn(fields.clean) } : undefined;
     await withPerson(me(req).id, async (db) => {
       await setStepDone(db, id, done, answers);
       if (done && answers) {
-        for (const f of files.slice(0, 3)) {
+        for (const f of files.slice(0, MAX_PHOTOS)) {
           await db.query('insert into step_photos (step_id, content_type, bytes, size) values ($1, $2, $3, $4)', [id, f.contentType, f.bytes, f.bytes.length]);
         }
       }
     });
+    if (done && answers) photosFollow(res, fields, `/steps/${id}/photos`);
     // Undo on My day (George, 7 Nov 2026): the next My day page shows what was ticked with an Undo button.
     if (done && !s.done_at && String(fields.back ?? '').startsWith('/me')) setCookie(res, 'hub_undo', String(id), 20);
     // Materials in, ticked: the factory hears straight away (George, 7 Nov 2026).
@@ -756,6 +769,14 @@ export function routes(): express.Router {
       await deliverAll(await materialsInNudges(s, { id: s.job_id, client_name: s.client_name, suburb: s.suburb }));
     }
     res.redirect(backTo(req));
+  });
+
+  // More install photos (George, 2 Dec 2026), with the tick or after it.
+  r.post('/steps/:id/photos', doer, async (req, res) => {
+    const id = idParam(req);
+    const s = (await pool.query(`select job_id, kind, label from steps where id = $1`, [id])).rows[0];
+    if (!s || !asksOnDone(s)) throw new UserError('Photos go on the Install cabinets step.');
+    await addPhotos(req, res, { table: 'step_photos', id, personId: me(req).id, back: `/jobs/${s.job_id}#s-${id}`, flash });
   });
 
   // Pin a date (George, 7 Nov 2026): a promise. Shift, squeeze, drags and the job buttons leave it alone.

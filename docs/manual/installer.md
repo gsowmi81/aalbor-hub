@@ -14,3 +14,5 @@ You don't sign in. The office sends you a link for the job. It opens the job's s
 ## If the link stops
 
 The job is finished, or the office has stopped it. Ask the office for a new one.
+
+Photos: up to twelve at a time, sent one by one, so keep the page open until the line at the bottom finishes. **Add photos** under a log entry adds more later.

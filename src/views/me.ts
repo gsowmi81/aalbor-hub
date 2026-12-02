@@ -51,7 +51,7 @@ function stepRow(s: StepRow, j: FullJob, d: MyDayData, back: string, late: boole
       <div class="me-step">${s.kind === 'rework' ? html`<span style="color:var(--rw);font-weight:700">Rework · </span>` : ''}${stepLabel(s)}${s.owner && s.owner !== KINDS[s.kind].owner ? html` <span class="muted small">· ${s.owner}</span>` : ''}</div>
       <div class="muted small">${s.start_date ? fmtRange(s.start_date, s.end_date) : 'No date yet'}${s.done_at ? ' · done' : over ? html` · <span class="nodate">${late ? 'overdue' : 'running late'}</span>` : ''}${s.start_date && !s.confirmed && !s.done_at ? ' · provisional' : ''}${s.pinned ? ' · pinned' : ''}</div>
       ${showJob ? html`<div class="me-files">${(d.files?.get(j.id) ?? []).map((f) => fileLink(f))}${j.drawings_url ? html`<a class="small" href="${j.drawings_url}" target="_blank" rel="noopener">Drawings folder ↗</a>` : ''}</div>` : ''}
-      ${installSummary(s, d.stepPhotos?.get(s.id) ?? [])}
+      ${installSummary(s, d.stepPhotos?.get(s.id) ?? [], can(d.person, 'doer') ? { back } : undefined)}
     </div>
     ${canTick ? html`<div class="me-acts">${done}${flagForm({ jobId: j.id, stepId: s.id, types: d.types, back, label: 'Flag' })}</div>` : ''}
   </div>`;

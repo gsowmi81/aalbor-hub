@@ -9,6 +9,7 @@ import type { SiteLink, SiteLog } from '../db/site.js';
 import { currentFiles, fileLink } from './files.js';
 import { can, Person } from '../web/auth.js';
 import { previewBar } from './layout.js';
+import { morePhotos, photoInput } from './photos.js';
 
 const KIND_LABEL: Record<SiteLog['kind'], string> = { log: 'Daily log', missing: 'Missing', finished: 'Finished from the installer\'s side' };
 
@@ -16,11 +17,12 @@ function when(ts: string): string {
   return `${fmtShort(sydneyDate(ts))} ${new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ts))}`;
 }
 
-export function siteLogItem(l: SiteLog): Html {
+export function siteLogItem(l: SiteLog, add?: { person: Person; back: string }): Html {
   return html`<div class="item stack slog slog-${l.kind}" id="sl-${l.id}">
     <div class="row"><strong>${KIND_LABEL[l.kind]}${l.kind === 'missing' && l.issue_status ? html` <span class="spill ${l.issue_status === 'fixed' ? 'done' : 'over'}">${l.issue_status === 'fixed' ? 'sorted' : l.issue_status === 'looking' ? 'being looked at' : 'open'}</span>` : ''}</strong><span class="muted small">${when(l.at)} · ${l.person_name}</span></div>
     ${l.note ? html`<div>${l.note}</div>` : ''}
     ${l.photo_ids.length ? html`<div class="photos">${l.photo_ids.map((pid) => html`<a href="/site/logs/${l.id}/photos/${pid}" target="_blank" rel="noopener"><img src="/site/logs/${l.id}/photos/${pid}" alt="Site photo" loading="lazy"></a>`)}</div>` : ''}
+    ${add && (add.person.id === l.person_id || can(add.person, 'editor')) ? morePhotos(`/site/logs/${l.id}/photos`, add.back, l.photo_ids.length) : ''}
   </div>`;
 }
 
@@ -63,26 +65,26 @@ export function sitePage(d: SiteView): Html {
     ${can(d.person, 'doer') && !signedOff ? html`
     <section class="panel"><h2>Today's log</h2>
       <form method="post" action="/site/log" enctype="multipart/form-data" data-photos class="stack">
-        <label class="f">What happened today<textarea name="note" rows="3" required maxlength="1000" placeholder="e.g. Base cabinets in, kickboards tomorrow. Stone templater booked Thursday."></textarea></label>
-        <label class="f">Photos (up to 4)<input type="file" name="photo" accept="image/*" multiple></label>
+        <label class="f">What happened today (or just send photos)<textarea name="note" rows="3" maxlength="1000" placeholder="e.g. Base cabinets in, kickboards tomorrow. Stone templater booked Thursday."></textarea></label>
+        ${photoInput()}
         <div class="acts"><button class="btn primary" type="submit">Add to the log</button></div>
       </form></section>
     <section class="panel"><h2>Something missing or wrong?</h2>
       <p class="muted small">Goes straight to the office and the site manager as a flag, with your photos. ${openMissing ? `${openMissing} still open.` : ''}</p>
       <form method="post" action="/site/missing" enctype="multipart/form-data" data-photos class="stack">
         <label class="f">What's missing<input name="note" required maxlength="300" placeholder="e.g. No handles for the pantry; 2 kickboard lengths short"></label>
-        <label class="f">Photos (up to 4)<input type="file" name="photo" accept="image/*" multiple></label>
+        ${photoInput()}
         <div class="acts"><button class="btn" type="submit">Send it</button></div>
       </form></section>
     ${main && !finished ? html`<section class="panel"><h2>Finished from your side?</h2>
       <p class="muted small">Tap this when the install is done as far as you're concerned. It isn't the sign-off: a site manager inspects and ticks it off. Add the finished photos here.</p>
       <form method="post" action="/site/finished" enctype="multipart/form-data" data-photos class="stack">
         <label class="f">Anything to hand over<input name="note" maxlength="500" placeholder="e.g. All done; one door needs adjusting after the stone goes in"></label>
-        <label class="f">Finished photos (up to 4)<input type="file" name="photo" accept="image/*" multiple></label>
+        ${photoInput('Finished photos')}
         <div class="acts"><button class="btn primary" type="submit">Finished from our side</button></div>
       </form></section>` : ''}` : ''}
     <section class="panel" id="log"><div class="row"><h2>The log</h2><span class="muted small">${d.logs.length || 'Nothing yet'}</span></div>
-      ${d.logs.map(siteLogItem)}
+      ${d.logs.map((l) => siteLogItem(l, signedOff ? undefined : { person: d.person, back: '/site#log' }))}
     </section>
   </div></main></div></body></html>`;
 }
@@ -104,6 +106,6 @@ export function siteSection(d: { jobId: number; person: Person; logs: SiteLog[];
           <span class="muted small">Their name goes on every log entry and flag. The same name on another job reuses the same installer.</span>
           <div class="acts"><button class="btn primary" type="submit">Make the link</button></div>
         </form></details></div>` : ''}
-    ${d.logs.length ? d.logs.map(siteLogItem) : ''}
+    ${d.logs.length ? d.logs.map((l) => siteLogItem(l, { person: d.person, back: `/jobs/${d.jobId}#site` })) : ''}
   </section>`;
 }

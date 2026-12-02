@@ -34,64 +34,146 @@
     busy = true;
     var submitter = e.submitter;
     if (submitter) submitter.disabled = true;
-    var ready = f.hasAttribute('data-photos') ? withShrunkPhotos(f) : Promise.resolve(new FormData(f));
-    ready.then(function (data) {
-      if (submitter && submitter.name) data.append(submitter.name, submitter.value);
-      var body = attr(f, 'enctype', '') === 'multipart/form-data' ? data : new URLSearchParams(data);
-      var action = new URL(attr(f, 'action', location.href), location.href).href;
-      return fetch(action, { method: 'POST', body: body, credentials: 'same-origin', headers: { 'X-Hub-Live': '1' } });
-    }).then(function (r) {
-      var url = new URL(r.url, location.href);
-      // fetch drops the #part of a redirect, so the section to show comes from the form's back address
-      // (George, 27 Nov 2026: saving a rework landed on the job's Steps instead of the rework).
-      var backField = f.querySelector('input[name=back]');
-      if (!url.hash && backField && backField.value.indexOf('#') > 0) {
-        var b = new URL(backField.value, location.href);
-        if (b.pathname === url.pathname && b.search === url.search) url.hash = b.hash;
-      }
-      return r.text().then(function (html) {
-        if (!r.redirected) { document.open(); document.write(html); document.close(); return; }
-        var doc = new DOMParser().parseFromString(html, 'text/html');
-        var fresh = doc.querySelector('.wrap'), mine = document.querySelector('.wrap');
-        if (!fresh || !mine) { location.href = r.url; return; }
-        // The page the hub sent back is the one to show, flash message included: swap it in. A redirect to
-        // another screen (a new job, a deleted one) becomes a history entry so Back still works.
-        var samePage = url.pathname === location.pathname && url.search === location.search;
-        var y = window.scrollY;
-        mine.replaceWith(fresh);
-        document.querySelectorAll('.movebox').forEach(function (b) { b.remove(); });
-        if (doc.title) document.title = doc.title;
-        if (!samePage) history.pushState(null, '', url.pathname + url.search + url.hash);
-        else if (url.hash && url.hash !== location.hash) history.replaceState(null, '', url.pathname + url.search + url.hash);
-        init();
-        window.scrollTo(0, samePage ? y : 0);
-        var target = url.hash && document.querySelector(url.hash);
-        if (target && (target.getBoundingClientRect().top < 0 || target.getBoundingClientRect().bottom > window.innerHeight)) target.scrollIntoView({ block: 'center' });
-      });
-    }).catch(function () { f.setAttribute('data-plain', ''); busy = false; if (submitter) submitter.disabled = false; f.requestSubmit ? f.requestSubmit(submitter || undefined) : f.submit(); })
-      .then(function () { busy = false; if (submitter) submitter.disabled = false; });
+    var done = function () { busy = false; if (submitter) submitter.disabled = false; };
+    var fileInput = f.hasAttribute('data-photos') && f.querySelector('input[type=file]');
+    if (fileInput && fileInput.files && fileInput.files.length) { sendWithPhotos(f, fileInput, submitter).then(done, done); return; }
+    var data = new FormData(f);
+    if (submitter && submitter.name) data.append(submitter.name, submitter.value);
+    post(f, data).then(function (r) { return show(f, r); })
+      .catch(function () { f.setAttribute('data-plain', ''); done(); f.requestSubmit ? f.requestSubmit(submitter || undefined) : f.submit(); })
+      .then(done);
   });
+
+  function post(f, data) {
+    var body = attr(f, 'enctype', '') === 'multipart/form-data' ? data : new URLSearchParams(data);
+    var action = new URL(attr(f, 'action', location.href), location.href).href;
+    return fetch(action, { method: 'POST', body: body, credentials: 'same-origin', headers: { 'X-Hub-Live': '1' } });
+  }
+
+  // Where the answer to a form lands: fetch drops the #part of a redirect, so the section to show comes from the
+  // form's back address (George, 27 Nov 2026: saving a rework landed on the job's Steps instead of the rework).
+  function landing(f, r) {
+    var url = new URL(r.url, location.href);
+    var backField = f.querySelector('input[name=back]');
+    if (!url.hash && backField && backField.value.indexOf('#') > 0) {
+      var b = new URL(backField.value, location.href);
+      if (b.pathname === url.pathname && b.search === url.search) url.hash = b.hash;
+    }
+    return url;
+  }
+
+  function show(f, r) {
+    var url = landing(f, r);
+    return r.text().then(function (html) {
+      if (!r.redirected) { document.open(); document.write(html); document.close(); return; }
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      var fresh = doc.querySelector('.wrap'), mine = document.querySelector('.wrap');
+      if (!fresh || !mine) { location.href = r.url; return; }
+      // The page the hub sent back is the one to show, flash message included: swap it in. A redirect to
+      // another screen (a new job, a deleted one) becomes a history entry so Back still works.
+      var samePage = url.pathname === location.pathname && url.search === location.search;
+      var y = window.scrollY;
+      mine.replaceWith(fresh);
+      document.querySelectorAll('.movebox').forEach(function (b) { b.remove(); });
+      if (doc.title) document.title = doc.title;
+      if (!samePage) history.pushState(null, '', url.pathname + url.search + url.hash);
+      else if (url.hash && url.hash !== location.hash) history.replaceState(null, '', url.pathname + url.search + url.hash);
+      init();
+      window.scrollTo(0, samePage ? y : 0);
+      var target = url.hash && document.querySelector(url.hash);
+      if (target && (target.getBoundingClientRect().top < 0 || target.getBoundingClientRect().bottom > window.innerHeight)) target.scrollIntoView({ block: 'center' });
+    });
+  }
 
   // After an in-place move to another screen, Back loads that screen afresh.
   window.addEventListener('popstate', function () { location.reload(); });
 
-  // Photos on a flag: shrunk on the phone to 1600px JPEG before they go up (a 5 MB photo becomes ~300 KB).
-  function withShrunkPhotos(f) {
+  // Photos (George, 2 Dec 2026): up to twelve in one send, each shrunk on the phone to 1600px JPEG (a 5 MB photo
+  // becomes ~400 KB) and sent on its own after the form, so bad reception on site loses one photo, not the lot.
+  // The form goes first with photos_follow set; the hub answers with where the photos go (the hub_photos_to
+  // cookie). An "Add photos" form names the place itself (data-photos-to). Without this file the form posts whole.
+  var MAX_PHOTOS = 12;
+  function shrink(file) {
+    if (!window.createImageBitmap || !/^image\//.test(file.type)) return Promise.resolve(file);
+    return createImageBitmap(file).then(function (bmp) {
+      var scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+      var c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      return new Promise(function (res) { c.toBlob(function (b) { res(b ? new File([b], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }) : file); }, 'image/jpeg', 0.82); });
+    }).catch(function () { return file; });
+  }
+  function takeCookie(name) {
+    var m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+    if (m) document.cookie = name + '=; Path=/; Max-Age=0; SameSite=Lax';
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+  function photoBar() {
+    var bar = document.querySelector('.photobar');
+    if (!bar) { bar = document.createElement('div'); bar.className = 'photobar'; bar.setAttribute('role', 'status'); document.body.appendChild(bar); }
+    return bar;
+  }
+  function sendOne(to, name, file, tries) {
+    return shrink(file).then(function (small) {
+      var d = new FormData(); d.append(name, small, small.name);
+      return fetch(to, { method: 'POST', body: d, credentials: 'same-origin', headers: { 'X-Hub-Live': '1', 'X-Hub-Photo': '1' } });
+    }).then(function (r) { if (r.status !== 204) throw new Error('refused'); })
+      .catch(function (err) {
+        if (tries <= 1 || err.message === 'refused') throw err;
+        return new Promise(function (res) { setTimeout(res, 1500); }).then(function () { return sendOne(to, name, file, tries - 1); });
+      });
+  }
+  function sendAll(to, name, files, url, sentBefore) {
+    var bar = photoBar(), failed = [], sent = sentBefore || 0, total = sent + files.length;
+    var chain = Promise.resolve();
+    files.forEach(function (file, i) {
+      chain = chain.then(function () {
+        bar.textContent = 'Sending photo ' + (sent + failed.length + 1) + ' of ' + total + '… keep this page open.';
+        return sendOne(to, name, file, 3).then(function () { sent++; }, function () { failed.push(file); });
+      });
+    });
+    return chain.then(function () {
+      if (failed.length) {
+        bar.textContent = failed.length + (failed.length === 1 ? " photo didn't send. " : " photos didn't send. ") + (sent ? sent + ' did. ' : '');
+        var again = document.createElement('button'); again.type = 'button'; again.className = 'btn small'; again.textContent = 'Try again';
+        var leave = document.createElement('button'); leave.type = 'button'; leave.className = 'linkbtn'; leave.textContent = 'Leave them';
+        again.addEventListener('click', function () { sendAll(to, name, failed, url, sent); });
+        leave.addEventListener('click', function () { finish(url, sent); });
+        bar.appendChild(again); bar.appendChild(leave);
+        return;
+      }
+      finish(url, sent);
+    });
+  }
+  function finish(url, sent) {
+    try {
+      sessionStorage.setItem('hub-note', sent + (sent === 1 ? ' photo sent.' : ' photos sent.'));
+      sessionStorage.setItem(KEY, JSON.stringify({ path: url.pathname, y: window.scrollY, t: Date.now() }));
+    } catch (err) {}
+    var same = url.pathname === location.pathname && url.search === location.search;
+    if (same) { if (url.hash) history.replaceState(null, '', url.pathname + url.search + url.hash); location.reload(); }
+    else location.href = url.pathname + url.search + url.hash;
+  }
+  function sendWithPhotos(f, input, submitter) {
+    var files = Array.prototype.slice.call(input.files, 0, MAX_PHOTOS);
+    var direct = f.getAttribute('data-photos-to');
+    var bar = photoBar();
+    if (direct) {
+      var backField = f.querySelector('input[name=back]');
+      return sendAll(direct, input.name, files, new URL(backField ? backField.value : location.href, location.href), 0);
+    }
+    bar.textContent = 'Sending…';
     var data = new FormData(f);
-    var input = f.querySelector('input[type=file]');
-    if (!input || !input.files || !input.files.length || !window.createImageBitmap) return Promise.resolve(data);
     data.delete(input.name);
-    var files = Array.prototype.slice.call(input.files, 0, 4);
-    return Promise.all(files.map(function (file) {
-      if (!/^image\//.test(file.type)) return file;
-      return createImageBitmap(file).then(function (bmp) {
-        var scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
-        var c = document.createElement('canvas');
-        c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
-        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-        return new Promise(function (res) { c.toBlob(function (b) { res(b ? new File([b], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }) : file); }, 'image/jpeg', 0.82); });
-      }).catch(function () { return file; });
-    })).then(function (list) { list.forEach(function (file) { data.append(input.name, file, file.name); }); return data; });
+    data.append('photos_follow', String(files.length));
+    if (submitter && submitter.name) data.append(submitter.name, submitter.value);
+    takeCookie('hub_photos_to');
+    return post(f, data).then(function (r) {
+      var to = takeCookie('hub_photos_to');
+      // No address back: the form itself was refused (something missing, or a double tap). Show what the hub said.
+      if (!to || !r.redirected) { bar.remove(); return show(f, r); }
+      return sendAll(to, input.name, files, landing(f, r), 0);
+    }).catch(function () { bar.textContent = "That didn't send. Check your reception and tap the button again."; setTimeout(function () { bar.remove(); }, 6000); });
   }
 
   function showSection() {
@@ -116,6 +198,21 @@
 
   // Everything below binds to elements on the page, so it runs again after an in-place update.
   function init() {
+  // "Add photos": choosing them sends them. And the line left by a photo send that reloaded the page.
+  document.querySelectorAll('form[data-photos-to] input[type=file]').forEach(function (inp) {
+    if (inp.getAttribute('data-bound')) return;
+    inp.setAttribute('data-bound', '1');
+    inp.form.classList.add('auto');
+    inp.addEventListener('change', function () { if (inp.files && inp.files.length) inp.form.requestSubmit ? inp.form.requestSubmit() : inp.form.submit(); });
+  });
+  try {
+    var note = sessionStorage.getItem('hub-note');
+    if (note) {
+      sessionStorage.removeItem('hub-note');
+      var main = document.getElementById('main');
+      if (main) { var n0 = document.createElement('div'); n0.className = 'notice ok'; n0.setAttribute('role', 'status'); n0.textContent = note; main.insertBefore(n0, main.firstChild); }
+    }
+  } catch (err) {}
   // A save message stays long enough to read, then goes.
   document.querySelectorAll('.notice.ok').forEach(function (n) { setTimeout(function () { n.style.transition = 'opacity .6s'; n.style.opacity = '0'; setTimeout(function () { n.remove(); }, 700); }, n.classList.contains('undo') ? 10000 : 7000); });
   // Guidance that fades (redesign E): a screen's how-it-works line shows the first three visits in this

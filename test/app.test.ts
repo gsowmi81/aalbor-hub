@@ -771,7 +771,7 @@ describe('round three of the preview (George, 7 Nov 2026)', () => {
     expect(row.gaps_adjusted).toBe(true);
     expect(row.site_clean).toBe(false);
     const photos = (await pool.query('select id, added_by from step_photos where step_id = $1 order by id', [s.id])).rows;
-    expect(photos).toHaveLength(3); // up to three
+    expect(photos).toHaveLength(4); // twelve in one go since 2 Dec 2026
     expect(photos[0].added_by).toBe(ids.Phil);
     expect((await req('GET', `/steps/${s.id}/photos/${photos[0].id}`, 'Angela')).type).toBe('image/png');
     const page = (await req('GET', `/jobs/${job.id}`, 'Angela')).text;
@@ -783,7 +783,7 @@ describe('round three of the preview (George, 7 Nov 2026)', () => {
     // The Monday email lists it for Editors.
     const { installsDone } = await import('../src/db/queries.js');
     const today = todaySydney();
-    expect((await installsDone(today, today)).map((i) => [i.id, i.photos, i.done_by_name])).toEqual([[s.id, 3, 'Phil']]);
+    expect((await installsDone(today, today)).map((i) => [i.id, i.photos, i.done_by_name])).toEqual([[s.id, 4, 'Phil']]);
     // Untick: the answers go too, the photos stay with the step.
     await req('POST', `/steps/${s.id}/done`, 'Christine', { done: '0', back: '/board' });
     expect(await one('select done_at, gaps_adjusted, site_clean from steps where id = $1', [s.id])).toEqual({ done_at: null, gaps_adjusted: null, site_clean: null });
@@ -1466,3 +1466,70 @@ describe('round four (George, 27 Nov 2026)', () => {
     expect((await one('select status from jobs where id = $1', [job.id])).status).toBe('complete');
   });
 });
+
+describe('round five (George, 2 Dec 2026)', () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const multipart = (fields: Record<string, string>, photos = 0) => {
+    const boundary = 'hubfive';
+    const part = (name: string, value: string) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+    const parts = [Buffer.from(Object.entries(fields).map(([k, v]) => part(k, v)).join(''))];
+    for (let i = 0; i < photos; i++) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="p${i}.png"\r\nContent-Type: image/png\r\n\r\n`), png, Buffer.from('\r\n'));
+    parts.push(Buffer.from(`--${boundary}--\r\n`));
+    return { body: Buffer.concat(parts), type: `multipart/form-data; boundary=${boundary}` };
+  };
+  const post = async (path: string, who: string, m: { body: Buffer; type: string }, extra: Record<string, string> = {}) =>
+    fetch(base + path, { method: 'POST', headers: { Origin: base, Cookie: `hub_session=${tokens[who]}`, 'Content-Type': m.type, ...extra }, body: m.body, redirect: 'manual' });
+  const liveJob = async () => (await one(`select id from jobs where status = 'live' order by id limit 1`)).id as number;
+
+  describe('photos: twelve in one go, one at a time, more after', () => {
+    it('a flag takes twelve photos in one send and refuses thirteen', async () => {
+      const job = await liveJob();
+      const r = await post('/issues', 'Phil', multipart({ job_id: String(job), type: 'damaged', note: 'Twelve photos of the damage' }, 12));
+      expect(r.status).toBe(302);
+      const i = await one(`select id from issues where note = 'Twelve photos of the damage'`);
+      expect((await one('select count(*)::int as n from issue_photos where issue_id = $1', [i.id])).n).toBe(12);
+      const over = await post('/issues', 'Phil', multipart({ job_id: String(job), type: 'damaged', note: 'Thirteen is too many', back: `/jobs/${job}` }, 13));
+      expect(decodeURIComponent(over.headers.get('set-cookie') ?? '')).toContain('Up to 12 photos in one go');
+      expect(await one(`select id from issues where note = 'Thirteen is too many'`)).toBeUndefined();
+    });
+
+    it('the page sends the form first, then each photo on its own to the address the hub names', async () => {
+      const job = await liveJob();
+      const r = await post('/issues', 'Phil', multipart({ job_id: String(job), type: 'damaged', note: 'Photos follow one at a time', photos_follow: '3' }));
+      const i = await one(`select id from issues where note = 'Photos follow one at a time'`);
+      expect(decodeURIComponent((r.headers.getSetCookie?.() ?? []).find((c) => c.startsWith('hub_photos_to=')) ?? '')).toContain(`hub_photos_to=/issues/${i.id}/photos`);
+      for (let n = 0; n < 3; n++) expect((await post(`/issues/${i.id}/photos`, 'Phil', multipart({}, 1), { 'X-Hub-Photo': '1' })).status).toBe(204);
+      expect((await one('select count(*)::int as n from issue_photos where issue_id = $1', [i.id])).n).toBe(3);
+      // Someone else's flag: a Doer can't add to it; an Editor can; nobody once it's fixed. A plain form post gets the redirect.
+      expect((await post(`/issues/${i.id}/photos`, 'Gus', multipart({}, 1), { 'X-Hub-Photo': '1' })).status).not.toBe(204);
+      const plain = await post(`/issues/${i.id}/photos`, 'Christine', multipart({ back: `/jobs/${job}#flags` }, 2));
+      expect([plain.status, plain.headers.get('location')]).toEqual([302, `/jobs/${job}#flags`]);
+      expect((await one('select count(*)::int as n from issue_photos where issue_id = $1', [i.id])).n).toBe(5);
+      const page = (await req('GET', `/jobs/${job}`, 'Phil')).text;
+      expect(page).toContain(`data-photos-to="/issues/${i.id}/photos"`);
+      expect(page).toContain('up to 12; you can add more after');
+      await req('POST', `/issues/${i.id}/status`, 'Christine', { status: 'fixed' });
+      expect((await post(`/issues/${i.id}/photos`, 'Phil', multipart({}, 1), { 'X-Hub-Photo': '1' })).status).not.toBe(204);
+      // Forty is the most one flag holds.
+      const big = await post('/issues', 'Phil', multipart({ job_id: String(job), type: 'damaged', note: 'Lots of photos' }, 12));
+      expect(big.status).toBe(302);
+      const b = await one(`select id from issues where note = 'Lots of photos'`);
+      for (let n = 0; n < 2; n++) await post(`/issues/${b.id}/photos`, 'Phil', multipart({}, 12));
+      expect((await one('select count(*)::int as n from issue_photos where issue_id = $1', [b.id])).n).toBe(36);
+      await post(`/issues/${b.id}/photos`, 'Phil', multipart({}, 5));
+      expect((await one('select count(*)::int as n from issue_photos where issue_id = $1', [b.id])).n).toBe(36);
+    });
+
+    it('install photos can be added after the tick', async () => {
+      const s = await one(`select s.id, s.job_id from steps s join jobs j on j.id = s.job_id where j.status = 'live' and s.kind = 'install' and s.label = '' and s.done_at is null order by s.id limit 1`);
+      const r = await post(`/steps/${s.id}/done`, 'Phil', multipart({ done: '1', gaps: '1', clean: '1', photos_follow: '2' }));
+      expect(decodeURIComponent((r.headers.getSetCookie?.() ?? []).join(' '))).toContain(`hub_photos_to=/steps/${s.id}/photos`);
+      expect((await post(`/steps/${s.id}/photos`, 'Phil', multipart({}, 1), { 'X-Hub-Photo': '1' })).status).toBe(204);
+      expect((await req('GET', `/jobs/${s.job_id}`, 'Phil')).text).toContain(`data-photos-to="/steps/${s.id}/photos"`);
+      const other = await one(`select id from steps where kind = 'factory' and label = '' limit 1`);
+      expect((await post(`/steps/${other.id}/photos`, 'Phil', multipart({}, 1), { 'X-Hub-Photo': '1' })).status).not.toBe(204);
+      await req('POST', `/steps/${s.id}/done`, 'Christine', { done: '0' });
+    });
+  });
+});
+

@@ -13,7 +13,9 @@ export interface UploadedFile {
 
 export const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
 export const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
-export const MAX_PHOTOS = 4;
+/** In one send (George, 2 Dec 2026: four was not enough). More can be added afterwards, up to MAX_PHOTOS_TOTAL on one flag, log entry or install. */
+export const MAX_PHOTOS = 12;
+export const MAX_PHOTOS_TOTAL = 40;
 
 /** Files on a job (George, 7 Nov 2026): plans and the like, bigger than a photo, any type. */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -51,9 +53,18 @@ export function readMultipart(req: Request, limits: UploadLimits = PHOTO_LIMITS)
         files.push({ field, name: info.filename, contentType: info.mimeType || 'application/octet-stream', bytes: Buffer.concat(chunks) });
       });
     });
-    bb.on('filesLimit', () => { failed = new UserError(limits.maxFiles === 1 ? 'One file at a time.' : `Up to ${limits.maxFiles} photos on one flag.`); });
+    bb.on('filesLimit', () => { failed = new UserError(limits.maxFiles === 1 ? 'One file at a time.' : `Up to ${limits.maxFiles} photos in one go. Send these, then add the rest.`); });
     bb.on('error', (e: Error) => reject(e));
     bb.on('close', () => (failed ? reject(failed) : resolve({ fields, files })));
     req.pipe(bb);
   });
+}
+
+/**
+ * Photos one at a time (George, 2 Dec 2026). The page sends the form first with photos_follow set, then each
+ * photo on its own to the address in this cookie, so bad reception on site loses one photo, not the lot.
+ * Not HttpOnly: hub.js reads it. It only names where the photos go; the usual checks still decide.
+ */
+export function photosFollow(res: { append: (k: string, v: string) => unknown }, fields: Record<string, string>, to: string): void {
+  if (Number(fields.photos_follow) > 0) res.append('Set-Cookie', `hub_photos_to=${encodeURIComponent(to)}; Path=/; SameSite=Lax; Max-Age=900`);
 }

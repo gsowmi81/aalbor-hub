@@ -144,7 +144,7 @@ function stepRow(s: Step, d: JobPageData, std: Step[]): Html {
     </div></details>` : '';
   return html`<div class="${cls}" id="s-${s.id}">${tickBtn}
     <div class="st-main"><div class="st-top"><strong>${stepLabel(s)}</strong><span class="muted small">${s.owner || KINDS[s.kind].owner}</span></div>
-      <div class="st-when">${dateEl}${pills}${pin}${flag}${change}</div>${installSummary(s, d.stepPhotos.get(s.id) ?? [])}</div>
+      <div class="st-when">${dateEl}${pills}${pin}${flag}${change}</div>${installSummary(s, d.stepPhotos.get(s.id) ?? [], can(d.person, 'doer') ? { back } : undefined)}</div>
   </div>`;
 }
 

@@ -9,7 +9,8 @@ import { loadInstallers, loadSiteLogs } from '../db/site.js';
 import { todaySydney } from '../domain/dates.js';
 import { sitePage } from '../views/site.js';
 import { Person, requireRole } from './auth.js';
-import { readMultipart } from './upload.js';
+import { photosFollow, readMultipart } from './upload.js';
+import { addPhotos } from './photos.js';
 import { deliverAll, flagNudges } from './nudges.js';
 import { flash, takeFlash } from './routes.js';
 
@@ -22,7 +23,8 @@ export function siteScope(req: Request, res: Response, next: NextFunction): void
   const p = req.path;
   const ok = p === '/site' || p.startsWith('/site/') || p === '/logout'
     || (req.method === 'GET' && new RegExp(`^/jobs/${scope}/files/\\d+$`).test(p))
-    || (req.method === 'GET' && /^\/issues\/\d+\/photos\/\d+$/.test(p));
+    || (req.method === 'GET' && /^\/issues\/\d+\/photos\/\d+$/.test(p))
+    || (req.method === 'POST' && /^\/issues\/\d+\/photos$/.test(p));
   if (ok) return next();
   res.redirect('/site');
 }
@@ -56,11 +58,13 @@ export function siteRoutes(): express.Router {
     const id = scopedJob(req);
     const { fields, files } = await readMultipart(req);
     const note = String(fields.note ?? '').trim().slice(0, 1000);
-    if (!note && !files.length) throw new UserError('Write a line or add a photo.');
-    await withPerson(me(req).id, async (db) => {
+    if (!note && !files.length && !(Number(fields.photos_follow) > 0)) throw new UserError('Write a line or add a photo.');
+    const logId = await withPerson(me(req).id, async (db) => {
       const l = await db.query(`insert into site_logs (job_id, kind, note) values ($1, 'log', $2) returning id`, [id, note]);
       await photosIn(db, l.rows[0].id, files);
+      return l.rows[0].id as number;
     });
+    photosFollow(res, fields, `/site/logs/${logId}/photos`);
     flash(res, 'Added to the log.');
     res.redirect('/site#log');
   });
@@ -78,6 +82,7 @@ export function siteRoutes(): express.Router {
       await db.query(`insert into site_logs (job_id, step_id, kind, note, issue_id) values ($1, $2, 'missing', $3, $4)`, [id, install?.id ?? null, note, i.rows[0].id]);
       return i.rows[0].id as number;
     });
+    photosFollow(res, fields, `/issues/${issueId}/photos`);
     const issue = await loadIssue(issueId);
     if (issue) await deliverAll(await flagNudges(issue));
     flash(res, `Sent${issue?.responsible_name ? ` to ${issue.responsible_name}` : ' to the office'}. It stays open until it's sorted.`);
@@ -92,13 +97,25 @@ export function siteRoutes(): express.Router {
     const install = (await pool.query(`select id, done_at, site_finished_at from steps where job_id = $1 and kind = 'install' and label = '' limit 1`, [id])).rows[0];
     if (!install) throw new UserError('This job has no install step.');
     if (install.done_at) throw new UserError('The install is already signed off.');
-    await withPerson(me(req).id, async (db) => {
+    const logId = await withPerson(me(req).id, async (db) => {
       if (!install.site_finished_at) await db.query('update steps set site_finished_at = now() where id = $1', [install.id]);
       const l = await db.query(`insert into site_logs (job_id, step_id, kind, note) values ($1, $2, 'finished', $3) returning id`, [id, install.id, note]);
       await photosIn(db, l.rows[0].id, files);
+      return l.rows[0].id as number;
     });
+    photosFollow(res, fields, `/site/logs/${logId}/photos`);
     flash(res, 'Marked finished from your side. The site manager will inspect and sign it off.');
     res.redirect('/site');
+  });
+
+  // More photos on a log entry (George, 2 Dec 2026): whoever wrote it, or an Editor. The database checks the same.
+  r.post('/site/logs/:id/photos', doer, async (req, res) => {
+    const id = Number(req.params.id);
+    const l = (await pool.query('select job_id, person_id from site_logs where id = $1', [id])).rows[0];
+    const scope = me(req).job_scope;
+    if (!l || (scope && l.job_id !== scope)) throw new UserError('That log entry has gone.');
+    if (me(req).role !== 'editor' && l.person_id !== me(req).id) throw new UserError('Only whoever wrote a log entry adds photos to it.');
+    await addPhotos(req, res, { table: 'site_log_photos', id, personId: me(req).id, back: scope ? '/site#log' : `/jobs/${l.job_id}#site`, flash });
   });
 
   r.get('/site/logs/:id/photos/:pid', async (req, res) => {

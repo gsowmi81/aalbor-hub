@@ -498,3 +498,9 @@ textarea { min-height: 80px; padding: 10px; resize: vertical; }
 .board.six { grid-template-columns: 150px repeat(6, minmax(0, 1fr)); }
 .board.six .daylines { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .board.six .lc { grid-column: 2 / 8; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+/* Photos one at a time (2 Dec 2026): the progress line, and "Add photos" under something already sent. */
+.photobar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 60; background: #14171C; color: #fff; padding: 12px 14px; border-radius: 10px; font-weight: 600; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; box-shadow: 0 6px 24px rgba(0,0,0,.25); }
+.photobar .linkbtn { color: #fff; }
+.morephotos { display: flex; gap: 6px; align-items: center; }
+.morephotos.auto .nojs { display: none; }
+.morephotos label.btn { cursor: pointer; position: relative; }

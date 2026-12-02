@@ -9,7 +9,7 @@ Your steps this week, one **Done** button each. Doers land here when they sign i
 
 ## Done
 
-Tap **Done**. The step leaves the list and the office sees it. For ten seconds a line at the top says what you ticked with **Undo**. **Install cabinets** asks two questions first (gaps adjusted? site left clean?) and takes up to three photos.
+Tap **Done**. The step leaves the list and the office sees it. For ten seconds a line at the top says what you ticked with **Undo**. **Install cabinets** asks two questions first (gaps adjusted? site left clean?) and takes photos.
 
 ## Flag
 
