@@ -505,7 +505,7 @@ textarea { min-height: 80px; padding: 10px; resize: vertical; }
 .morephotos.auto .nojs { display: none; }
 .morephotos label.btn { cursor: pointer; position: relative; }
 /* Usage (2 Dec 2026): a square per day, darker the more screens were opened. */
-.ustrip { display: inline-flex; gap: 2px; vertical-align: middle; }
+.ustrip { display: inline-flex; flex-wrap: wrap; gap: 2px; vertical-align: middle; max-width: 100%; }
 .ustrip i { width: 9px; height: 16px; border-radius: 2px; background: var(--line); display: inline-block; }
 .ustrip i.d1 { background: #9CC3A5; } .ustrip i.d2 { background: #4E9A63; } .ustrip i.d3 { background: #1F6B38; }
 table.usage tr.quiet td.full strong { color: var(--over); }
@@ -536,3 +536,4 @@ table.usage tr.quiet td.full strong { color: var(--over); }
 .cu-row .cu-what { font-weight: 600; flex: 1 1 200px; }
 .cu-save { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--bg); padding: 10px 0; }
 @media (min-width: 760px) { .cu-save { bottom: 0; } }
+@media (min-width: 760px) { table.usage td[data-l="Days"] { white-space: nowrap; } }
