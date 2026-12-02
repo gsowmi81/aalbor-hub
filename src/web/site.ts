@@ -2,7 +2,7 @@
 // that job: siteScope() lets it reach the site page, its photos and the job's plans, and nothing else.
 import express, { NextFunction, Request, Response } from 'express';
 import { randomBytes } from 'node:crypto';
-import { pool, withPerson, withSystem } from '../db/pool.js';
+import { Db, pool, withPerson, withSystem } from '../db/pool.js';
 import { UserError } from '../db/edits.js';
 import { loadIssue, loadIssues, loadJob } from '../db/queries.js';
 import { loadInstallers, loadSiteLogs } from '../db/site.js';
@@ -13,6 +13,7 @@ import { photosFollow, readMultipart } from './upload.js';
 import { addPhotos } from './photos.js';
 import { deliverAll, flagNudges } from './nudges.js';
 import { flash, takeFlash } from './routes.js';
+import { installerMessage, waHref } from '../views/whatsapp.js';
 
 const me = (req: Request) => req.person as Person;
 
@@ -27,6 +28,25 @@ export function siteScope(req: Request, res: Response, next: NextFunction): void
     || (req.method === 'POST' && /^\/issues\/\d+\/photos$/.test(p));
   if (ok) return next();
   res.redirect('/site');
+}
+
+/**
+ * A link for a named installer on a job (George, 7 Nov 2026). The name becomes a record that can only come in by
+ * a job link; the same name on another job reuses it. Naming the installer on the Install cabinets step makes one
+ * too (George, 2 Dec 2026). Returns false when that installer already has a live link on the job.
+ */
+export async function ensureSiteLink(db: Db, jobId: number, name: string): Promise<boolean> {
+  let person = (await db.query('select id from people where link_only and lower(name) = lower($1)', [name])).rows[0];
+  if (!person) {
+    // A record for the name on the log; the address can't be used to sign in (link_only).
+    person = (await db.query(`insert into people (name, email, role, active, areas, link_only, email_digest) values ($1, $2, 'doer', true, '{install}', true, false) returning id`,
+      [name, `installer-${randomBytes(6).toString('hex')}@links.aalbor-hub.local`])).rows[0];
+  } else {
+    await db.query('update people set active = true where id = $1 and not active', [person.id]);
+  }
+  if ((await db.query('select 1 from site_links where job_id = $1 and person_id = $2 and revoked_at is null', [jobId, person.id])).rowCount) return false;
+  await db.query('insert into site_links (job_id, person_id, token) values ($1, $2, $3)', [jobId, person.id, randomBytes(18).toString('base64url')]);
+  return true;
 }
 
 export function siteRoutes(): express.Router {
@@ -156,20 +176,22 @@ export function siteRoutes(): express.Router {
     const name = String(req.body.name ?? '').trim().slice(0, 60);
     if (!name) throw new UserError("Give the installer's name.");
     if (!(await pool.query('select 1 from jobs where id = $1', [jobId])).rowCount) throw new UserError("That job isn't in the hub.");
-    const token = randomBytes(18).toString('base64url');
-    await withPerson(me(req).id, async (db) => {
-      let person = (await db.query('select id from people where link_only and lower(name) = lower($1)', [name])).rows[0];
-      if (!person) {
-        // A record for the name on the log; the address can't be used to sign in (link_only).
-        person = (await db.query(`insert into people (name, email, role, active, areas, link_only, email_digest) values ($1, $2, 'doer', true, '{install}', true, false) returning id`,
-          [name, `installer-${randomBytes(6).toString('hex')}@links.aalbor-hub.local`])).rows[0];
-      } else {
-        await db.query('update people set active = true where id = $1 and not active', [person.id]);
-      }
-      await db.query('insert into site_links (job_id, person_id, token) values ($1, $2, $3)', [jobId, person.id, token]);
-    });
-    flash(res, `Link made for ${name}. Copy it from the Site section and send it to them.`);
+    await withPerson(me(req).id, (db) => ensureSiteLink(db, jobId, name));
+    flash(res, `Link made for ${name}. Send it to them from the Site section.`);
     res.redirect(`/jobs/${jobId}#site`);
+  });
+
+  // Send to WhatsApp (George, 2 Dec 2026): notes that the link was sent, then opens WhatsApp with the message
+  // written; the office picks the installer or the group there. The form opens in a new tab.
+  r.post('/site-links/:id/whatsapp', editor, async (req, res) => {
+    const id = Number(req.params.id);
+    const l = (await pool.query(`select l.token, l.job_id, p.name, j.client_name, j.suburb,
+        (select s.start_date from steps s where s.job_id = l.job_id and s.kind = 'install' and s.label = '' limit 1) as start_date,
+        (select s.end_date from steps s where s.job_id = l.job_id and s.kind = 'install' and s.label = '' limit 1) as end_date
+      from site_links l join people p on p.id = l.person_id join jobs j on j.id = l.job_id where l.id = $1 and l.revoked_at is null`, [id])).rows[0];
+    if (!l) throw new UserError('That link has gone.');
+    await withPerson(me(req).id, (db) => db.query('update site_links set shared_at = now() where id = $1', [id]));
+    res.redirect(waHref(installerMessage(l.name, l, l, l.token)));
   });
 
   r.post('/site-links/:id/revoke', editor, async (req, res) => {

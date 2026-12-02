@@ -4,7 +4,8 @@ import { JOB_NUMBER_ORDER, loadBlocked, loadCalendar, loadEverything, loadJob, l
 import { AnchorKind, ANCHORS, applyChanges, Mode, PlanRow, proposeFromAnchor, proposeRework, reschedule, Violation, violations } from '../domain/schedule.js';
 import { canSqueeze, reschedulePage } from '../views/reschedule.js';
 import { addDays, fmtLong, fmtShort, Iso, todaySydney } from '../domain/dates.js';
-import { capacity, needsDecision, overdue, StepRow } from '../domain/checks.js';
+import { byJobNumber, capacity, needsDecision, overdue, StepRow, stepLabel } from '../domain/checks.js';
+import { catchUpPage } from '../views/watch.js';
 import { DoorFinish, FLOW, isReworkCategory, KINDS, takesHours, proposeDates, ProposalInput, REWORK_AREAS, REWORK_ORDER, ReworkArea, shiftStep, siteStartFromJobNumber, StepKind, TASK_AREAS } from '../domain/steps.js';
 import type { Calendar } from '../domain/dates.js';
 import { Person, readCookie, requireRole, setCookie } from './auth.js';
@@ -23,10 +24,11 @@ import { FILE_KINDS } from '../views/files.js';
 import { FILE_LIMITS } from './upload.js';
 import { newTvKey } from './tv.js';
 import { readinessByJob, stockRoutes } from './stock.js';
-import { siteRoutes, siteScope } from './site.js';
+import { ensureSiteLink, siteRoutes, siteScope } from './site.js';
+import { namedInstaller, onSite, readyJobs, readyToClose, siteWatch } from '../domain/sitewatch.js';
 import { helpRoutes } from './help.js';
 import { loadInstallers, loadSiteLinks, loadSiteLogs } from '../db/site.js';
-import { loadFileSeen, loadUsage } from '../db/usage.js';
+import { loadFileSeen, loadUsage, loadWatchData } from '../db/usage.js';
 import { usagePage } from '../views/usage.js';
 import { loadItems, loadMaterials, loadOnHand, loadOrders, stockContext } from '../db/stock.js';
 import { allocatedByItem, readiness } from '../domain/stock.js';
@@ -129,9 +131,9 @@ async function storedDecisions(): Promise<Map<string, StoredDecision>> {
 }
 
 async function board() {
-  const [all, rules, cal, stored, cap, issues, ready] = await Promise.all([loadEverything(), loadRules(), loadCalendar(), storedDecisions(), loadCapacity(), loadIssues({ open: true }), readinessByJob()]);
+  const [all, rules, cal, stored, cap, issues, ready, watchData] = await Promise.all([loadEverything(), loadRules(), loadCalendar(), storedDecisions(), loadCapacity(), loadIssues({ open: true }), readinessByJob(), loadWatchData()]);
   const t = today();
-  return { ...all, rules, cal, stored, cap, issues, ready, t, decisions: needsDecision(all.jobs, all.steps, all.rework, rules, cal, t, cap) };
+  return { ...all, rules, cal, stored, cap, issues, ready, t, watch: siteWatch(all.jobs, all.steps, t, cal, watchData), decisions: needsDecision(all.jobs, all.steps, all.rework, rules, cal, t, cap) };
 }
 
 
@@ -203,12 +205,14 @@ export function routes(): express.Router {
       .map(([jobId, r]) => ({ jobId, ...r }));
   }
   function attentionCount(b: Awaited<ReturnType<typeof board>>): number {
-    return overdue(b.jobs, b.steps, b.t).length + b.decisions.filter((x) => b.stored.get(x.key)?.fingerprint !== x.fingerprint).length + b.issues.length + shortJobs(b.ready).length;
+    return overdue(b.jobs, b.steps, b.t).length + b.decisions.filter((x) => b.stored.get(x.key)?.fingerprint !== x.fingerprint).length + b.issues.length + shortJobs(b.ready).length + b.watch.filter((w) => w.warn.length).length;
   }
 
   r.get('/attention', async (req, res) => {
     const b = await board();
-    const body = attentionPage({ person: me(req), today: b.t, jobs: b.jobs, steps: b.steps, overdue: overdue(b.jobs, b.steps, b.t), decisions: b.decisions, stored: b.stored, issues: b.issues, short: shortJobs(b.ready) });
+    const body = attentionPage({ person: me(req), today: b.t, jobs: b.jobs, steps: b.steps, overdue: overdue(b.jobs, b.steps, b.t), decisions: b.decisions, stored: b.stored, issues: b.issues, short: shortJobs(b.ready),
+      sites: { person: me(req), watch: b.watch, nextDay: b.cal.addWorkingDays(b.t, 1), nextSteps: onSite(b.jobs, b.steps, b.cal.addWorkingDays(b.t, 1)) },
+      tidy: { person: me(req), toClose: readyToClose(b.rework, b.steps).map((r) => ({ ...r, client_name: b.jobs.find((j) => j.id === r.job_id)?.client_name ?? '', suburb: b.jobs.find((j) => j.id === r.job_id)?.suburb ?? '' })).filter((r) => r.client_name), toComplete: readyJobs(b.jobs, b.steps, b.rework).sort(byJobNumber) } });
     res.send(page({ title: 'Attention', tab: 'attention', person: me(req), flash: takeFlash(req, res), body, attention: attentionCount(b) }).value);
   });
 
@@ -1069,8 +1073,14 @@ export function routes(): express.Router {
     const owner = String(req.body.owner ?? '').trim().slice(0, 40);
     // A standard step keeps its name; who does it can change for this job only (George, 27 Nov 2026).
     if (s.kind !== 'rework' && !s.label) {
-      await withPerson(me(req).id, (db) => db.query('update steps set owner = $2 where id = $1', [id, owner || KINDS[s.kind as StepKind].owner]));
-      flash(res, `${KINDS[s.kind as StepKind].label}: ${owner || KINDS[s.kind as StepKind].owner} on this job.`);
+      // Naming the installer on Install cabinets makes their site link (George, 2 Dec 2026), unless the name is someone with a sign-in.
+      const staff = s.kind === 'install' && namedInstaller(owner)
+        ? (await pool.query(`select 1 from people where not link_only and (lower(name) = lower($1) or lower(split_part(name, ' ', 1)) = lower($1))`, [owner])).rowCount : 1;
+      const linked = await withPerson(me(req).id, async (db) => {
+        await db.query('update steps set owner = $2 where id = $1', [id, owner || KINDS[s.kind as StepKind].owner]);
+        return staff ? false : ensureSiteLink(db, s.job_id, owner);
+      });
+      flash(res, `${KINDS[s.kind as StepKind].label}: ${owner || KINDS[s.kind as StepKind].owner} on this job.${linked ? ` A site link is made for ${owner}: send it from the Site section.` : ''}`);
       return res.redirect(backTo(req, `/jobs/${s.job_id}#s-${id}`));
     }
     const label = String(req.body.label ?? '').trim().slice(0, 80);
@@ -1130,6 +1140,29 @@ export function routes(): express.Router {
     res.redirect(backTo(req, `/jobs/${s.job_id}`));
   });
 
+  // Catch-up (George, 2 Dec 2026): Christine ticks in batches, so one list of everything dated up to today and
+  // not ticked, with one Save. An install ticked here goes to the site manager to confirm.
+  const catchUpGroups = (b: Awaited<ReturnType<typeof board>>) => {
+    const live = new Map(b.jobs.filter((j) => j.status === 'live').map((j) => [j.id, j]));
+    const due = b.steps.filter((s) => live.has(s.job_id) && !s.done_at && s.start_date && s.start_date <= b.t);
+    return [...live.values()].sort(byJobNumber).map((job) => ({ job, steps: due.filter((s) => s.job_id === job.id) })).filter((g) => g.steps.length);
+  };
+  r.get('/catch-up', editor, async (req, res) => {
+    const b = await board();
+    res.send(page({ title: 'Catch-up', tab: 'attention', person: me(req), flash: takeFlash(req, res), body: catchUpPage({ today: b.t, groups: catchUpGroups(b), label: stepLabel }), attention: attentionCount(b), sub: 'Tick off what is done, in one go' }).value);
+  });
+  r.post('/catch-up', editor, async (req, res) => {
+    const picked = new Set(([] as unknown[]).concat(req.body.s ?? []).map(Number).filter((n) => n > 0));
+    const b = await board();
+    const todo = catchUpGroups(b).flatMap((g) => g.steps.map((s) => ({ s, job: g.job }))).filter((x) => picked.has(x.s.id));
+    if (!todo.length) throw new UserError('Tick at least one step first.');
+    await withPerson(me(req).id, async (db) => { for (const x of todo) await setStepDone(db, x.s.id, true); });
+    for (const x of todo.filter((y) => y.s.kind === 'materials_in' && !y.s.label)) await deliverAll(await materialsInNudges(x.s, x.job));
+    const installs = todo.filter((x) => asksOnDone(x.s)).length;
+    flash(res, `${todo.length} ${todo.length === 1 ? 'step' : 'steps'} ticked.${installs ? ` ${installs === 1 ? 'The install goes' : `${installs} installs go`} to the site manager to confirm the gaps, the clean-up and the photos.` : ''}`);
+    res.redirect('/catch-up');
+  });
+
   // Ready to complete (George, 27 Nov 2026): one tap from the job's Steps.
   r.post('/jobs/:id/complete', editor, async (req, res) => {
     const id = idParam(req);
@@ -1137,7 +1170,7 @@ export function routes(): express.Router {
     if (!job) throw new UserError("That job isn't in the hub.");
     await withPerson(me(req).id, (db) => setJobStatus(db, id, 'complete'));
     flash(res, `${job.client_name} marked complete. Set Status under Details to bring it back.`);
-    res.redirect(`/jobs/${id}`);
+    res.redirect(backTo(req, `/jobs/${id}`));
   });
 
   // A standard step this job doesn't need (George, 27 Nov 2026): hidden, undated, n/a on the Pipeline. Put back brings it back undated.

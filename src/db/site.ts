@@ -11,6 +11,8 @@ export interface SiteLink {
   created_by_name: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
+  /** When the office last sent it from the hub (Send to WhatsApp). */
+  shared_at: string | null;
 }
 
 export interface SiteLog {
@@ -28,7 +30,7 @@ export interface SiteLog {
 }
 
 export async function loadSiteLinks(jobId: number): Promise<SiteLink[]> {
-  return (await pool.query(`select l.id, l.job_id, l.person_id, p.name as person_name, l.token, l.created_at, c.name as created_by_name, l.last_used_at, l.revoked_at
+  return (await pool.query(`select l.id, l.job_id, l.person_id, p.name as person_name, l.token, l.created_at, c.name as created_by_name, l.last_used_at, l.revoked_at, l.shared_at
     from site_links l join people p on p.id = l.person_id left join people c on c.id = l.created_by where l.job_id = $1 order by l.revoked_at nulls first, l.id desc`, [jobId])).rows;
 }
 

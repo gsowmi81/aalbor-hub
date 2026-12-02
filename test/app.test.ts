@@ -1669,6 +1669,121 @@ describe('round five (George, 2 Dec 2026)', () => {
     });
   });
 
+  describe('the office side: installer links, sites coming up, ready to close, catch-up', () => {
+    let job = 0; let install = 0;
+    it('naming the installer on Install cabinets makes their link; Send to WhatsApp notes it was sent', async () => {
+      await withSystem(async (db) => {
+        job = (await db.query(`select j.id from jobs j where j.status = 'live' and not exists (select 1 from site_links l where l.job_id = j.id)
+          and exists (select 1 from steps s where s.job_id = j.id and s.kind = 'install' and s.label = '' and not s.not_needed) order by j.id limit 1`)).rows[0].id;
+        install = (await db.query(`update steps set done_at = null, gaps_adjusted = null, site_clean = null, start_date = $2, end_date = null, owner = 'Installer' where job_id = $1 and kind = 'install' and label = '' returning id`, [job, addDays(todaySydney(), 1)])).rows[0].id;
+        await db.query(`delete from job_files where job_id = $1`, [job]);
+      });
+      // A member of staff named on the step gets no link; nor does the stand-in word.
+      await req('POST', `/steps/${install}/edit`, 'Christine', { owner: 'Gus' });
+      await req('POST', `/steps/${install}/edit`, 'Christine', { owner: 'Installer' });
+      expect((await one('select count(*)::int as n from site_links where job_id = $1', [job])).n).toBe(0);
+      const r = await req('POST', `/steps/${install}/edit`, 'Christine', { owner: 'Dario Fitouts' });
+      expect(r.flash).toContain('A site link is made for Dario Fitouts');
+      await req('POST', `/steps/${install}/edit`, 'Christine', { owner: 'Dario Fitouts' });
+      const l = await one(`select l.id, l.token, l.shared_at, p.link_only from site_links l join people p on p.id = l.person_id where l.job_id = $1`, [job]);
+      expect([l.link_only, l.shared_at]).toEqual([true, null]);
+      expect((await one('select count(*)::int as n from site_links where job_id = $1', [job])).n).toBe(1);
+      expect((await req('POST', `/site-links/${l.id}/whatsapp`, 'Phil', {})).status).toBe(403);
+      const wa = await req('POST', `/site-links/${l.id}/whatsapp`, 'Christine', {});
+      expect(wa.location).toContain('https://wa.me/?text=Dario');
+      expect(decodeURIComponent(wa.location!)).toContain(`/site/go/${l.token}?via=wa`);
+      expect((await one('select shared_at from site_links where id = $1', [l.id])).shared_at).not.toBeNull();
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toContain(`action="/site-links/${l.id}/whatsapp"`);
+    });
+
+    it('Attention lists the sites coming up with what is missing, and counts them on the tab', async () => {
+      const { siteWatch } = await import('../src/domain/sitewatch.js');
+      const { loadWatchData } = await import('../src/db/usage.js');
+      const { loadEverything, loadCalendar } = await import('../src/db/queries.js');
+      const watchOf = async () => { const all = await loadEverything(); return siteWatch(all.jobs, all.steps, todaySydney(), await loadCalendar(), await loadWatchData()).find((w) => w.job.id === job)!; };
+      expect((await watchOf()).warn).toEqual(['No production plans in the hub', "Dario hasn't opened the link"]);
+      const att = (await req('GET', '/attention', 'Christine')).text;
+      expect(att).toContain('Sites coming up');
+      expect(att).toContain(`id="w-${job}"`);
+      expect(att).toContain('sites to WhatsApp');
+      // Plans go on; the installer opens the link, then the plans: the job is set.
+      const boundary = 'hubplans';
+      const body = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\nproduction_plans\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="plans.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4 test\r\n--${boundary}--\r\n`);
+      await fetch(`${base}/jobs/${job}/files`, { method: 'POST', headers: { Origin: base, Cookie: `hub_session=${tokens.Christine}`, 'Content-Type': `multipart/form-data; boundary=${boundary}` }, body, redirect: 'manual' });
+      const l = await one('select token from site_links where job_id = $1', [job]);
+      const go = await fetch(`${base}/site/go/${l.token}?via=wa`, { redirect: 'manual' });
+      expect(go.headers.get('location')).toBe('/site?via=wa');
+      const cookie = (go.headers.get('set-cookie') ?? '').split(';')[0];
+      await fetch(`${base}/site?via=wa`, { headers: { Cookie: cookie } });
+      await new Promise((r) => setTimeout(r, 150));
+      expect((await watchOf()).warn).toEqual(["Dario hasn't opened the plans (v1)"]);
+      expect((await one(`select via from visits where screen = 'Site page' order by id desc limit 1`)).via).toBe('whatsapp');
+      const f = await one(`select id from job_files where job_id = $1`, [job]);
+      await fetch(`${base}/jobs/${job}/files/${f.id}`, { headers: { Cookie: cookie } });
+      await new Promise((r) => setTimeout(r, 150));
+      expect((await watchOf()).warn).toEqual([]);
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toMatch(/Opened by Dario \w{3} \d\d/);
+    });
+
+    it('lists rework with every item ticked and jobs with every step done, to close in one go', async () => {
+      const rwJob = await liveJob();
+      await req('POST', '/rework', 'Christine', { job_id: String(rwJob), cause: 'factory', note: 'Ready to close test', task_factory: '1', hours_factory: '2', start: todaySydney() });
+      const rw = await one(`select id from rework where note = 'Ready to close test'`);
+      expect((await req('GET', '/attention', 'Christine')).text).not.toContain(`action="/rework/${rw.id}/close"`);
+      await withSystem((db) => db.query('update steps set done_at = now() where rework_id = $1', [rw.id]));
+      const att = (await req('GET', '/attention', 'Christine')).text;
+      expect(att).toContain(`action="/rework/${rw.id}/close"`);
+      expect((await req('GET', '/attention', 'Phil')).text).not.toContain(`action="/rework/${rw.id}/close"`);
+      const closed = await req('POST', `/rework/${rw.id}/close`, 'Christine', { cause: 'factory', extra_hours: '0', extra_material_cost: '0', back: '/attention#tidy' });
+      expect(closed.location).toBe('/attention#tidy');
+      expect((await one('select closed_on from rework where id = $1', [rw.id])).closed_on).toBe(todaySydney());
+      const done = (await one(`select id from jobs where status = 'live' order by id desc limit 1`)).id;
+      await withSystem(async (db) => { await db.query(`update steps set done_at = now() where job_id = $1`, [done]); await db.query(`update rework set closed_on = current_date where job_id = $1 and closed_on is null`, [done]); });
+      expect((await req('GET', '/attention', 'Christine')).text).toContain(`action="/jobs/${done}/complete"`);
+      expect((await req('POST', `/jobs/${done}/complete`, 'Christine', { back: '/attention#tidy' })).location).toBe('/attention#tidy');
+    });
+
+    it('catch-up ticks a batch in one save; an install ticked there waits for the site manager', async () => {
+      const cu = await liveJob();
+      const steps = await withSystem(async (db) => (await db.query(`update steps set done_at = null, gaps_adjusted = null, site_clean = null, start_date = $2, end_date = null where job_id = $1 and kind in ('check_measure', 'install', 'factory') and label = '' returning id, kind`, [cu, addDays(todaySydney(), -1)])).rows);
+      const page = (await req('GET', '/catch-up', 'Christine')).text;
+      for (const st of steps) expect(page).toContain(`name="s" value="${st.id}"`);
+      expect((await req('GET', '/catch-up', 'Phil')).status).toBe(403);
+      const two = steps.filter((x) => x.kind !== 'factory');
+      const r = await fetch(`${base}/catch-up`, { method: 'POST', headers: { Origin: base, Cookie: `hub_session=${tokens.Christine}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: two.map((x) => `s=${x.id}`).join('&'), redirect: 'manual' });
+      expect(r.headers.get('location')).toBe('/catch-up');
+      expect(decodeURIComponent(r.headers.get('set-cookie') ?? '')).toContain('2 steps ticked. The install goes to the site manager to confirm');
+      const rows = (await pool.query('select kind, done_at is not null as done, done_by from steps where id = any($1) order by kind', [steps.map((x) => x.id)])).rows;
+      expect(rows).toEqual([{ kind: 'check_measure', done: true, done_by: ids.Christine }, { kind: 'factory', done: false, done_by: null }, { kind: 'install', done: true, done_by: ids.Christine }]);
+      expect((await req('GET', '/sites', 'Kelvin')).text).toContain(`action="/steps/${two.find((x) => x.kind === 'install')!.id}/confirm"`);
+      expect((await req('POST', '/catch-up', 'Christine', {})).flash).toContain('Tick at least one step first');
+    });
+  });
+
+  describe('stock ticks the materials steps', () => {
+    it('Materials ordered once every line is placed, Materials in once everything is on hand; never before', async () => {
+      const job = (await one(`select j.id from jobs j where j.status = 'live' and not exists (select 1 from job_materials m where m.job_id = j.id)
+        and (select count(*) from steps s where s.job_id = j.id and s.kind in ('materials_ordered', 'materials_in') and s.label = '' and not s.not_needed) = 2 order by j.id desc limit 1`)).id;
+      await withSystem((db) => db.query(`update steps set done_at = null where job_id = $1 and kind in ('materials_ordered', 'materials_in')`, [job]));
+      const ticks = async () => (await pool.query(`select kind, done_at is not null as done, done_by from steps where job_id = $1 and kind in ('materials_ordered', 'materials_in') and label = '' order by kind`, [job])).rows;
+      const item = await withSystem(async (db) => (await db.query(`insert into stock_items (code, name, kind, unit, supplier) values ('TICK-1', 'Tick test board', 'board', 'sheet', 'Test Supplier') returning id`)).rows[0].id);
+      await withPerson(ids.Christine, (db) => db.query('insert into job_materials (job_id, item_id, qty) values ($1, $2, 4)', [job, item]));
+      // Nothing in stock: sourcing lists an order. Nothing is ticked while the line is only listed.
+      await req('POST', `/jobs/${job}/materials/source`, 'Christine', { hold: '1' });
+      const o = await one(`select id, status, qty from orders where job_id = $1 and item_id = $2`, [job, item]);
+      expect([o.status, Number(o.qty)]).toEqual(['listed', 4]);
+      expect((await ticks()).map((t) => t.done)).toEqual([false, false]);
+      const placed = await req('POST', `/stock/orders/${o.id}/ordered`, 'Christine', { expected: addDays(todaySydney(), 3) });
+      expect(placed.flash).toContain('Materials ordered ticked on the job.');
+      expect(await ticks()).toEqual([{ kind: 'materials_in', done: false, done_by: null }, { kind: 'materials_ordered', done: true, done_by: ids.Christine }]);
+      // Half arrives: not in yet. The rest arrives: the factory's receive ticks Materials in.
+      expect((await req('POST', `/stock/orders/${o.id}/received`, 'Phil', { qty: '2' })).flash).not.toContain('ticked');
+      expect((await ticks())[0].done).toBe(false);
+      expect((await req('POST', `/stock/orders/${o.id}/received`, 'Phil', { qty: '2' })).flash).toContain('Materials in ticked on the job.');
+      expect((await ticks())[0]).toEqual({ kind: 'materials_in', done: true, done_by: ids.Phil });
+    });
+  });
+
   describe('photos: twelve in one go, one at a time, more after', () => {
     it('a flag takes twelve photos in one send and refuses thirteen', async () => {
       const job = await liveJob();

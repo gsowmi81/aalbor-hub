@@ -31,3 +31,13 @@ Materials ordered, on each job, once the order is placed. Confirmed, on each dat
 ## Settings you keep
 
 Blocked days (public holidays are loaded to 2028; add shutdowns and clean-outs), the office message on My day and the Board, flag types and who looks after them, installer links on each job.
+
+## Since December 2026
+
+- **Catch-up** (Attention, or More): tick off everything that's done in one go.
+- **Sites coming up** on Attention: the installs in the next week and what each still needs. Name the installer on the Install cabinets step and their link is made; **Send to WhatsApp** opens WhatsApp with the message written, and you pick the installer or the group.
+- **Send to WhatsApp** on a flag, and **Tell (name) on WhatsApp** once it's answered.
+- Under a job's current plans you can see who has opened them, and which installer hasn't.
+- Ticking an install for a site manager: leave the two questions blank and they are asked to confirm.
+- **Ready to close** at the bottom of Attention: finished rework and finished jobs, to close in one go.
+- Once a job's materials are in the hub, the order list ticks **Materials ordered** and **Materials in** for you.

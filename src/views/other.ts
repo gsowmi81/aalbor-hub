@@ -152,6 +152,7 @@ export function morePage(d: { person: Person; waiting: number }): Html {
     ${!doer && !(viewer && d.person.can_stock) ? link('/stock', 'Stock', 'What is on hand, what jobs need, what to order') : ''}
     ${editor ? link('/tv', 'Factory TV', 'The factory\'s week for a screen on the wall') : ''}
     ${link('/suggestions', 'Suggestions', 'What the Buildertrend bot found', d.waiting)}
+    ${editor ? link('/catch-up', 'Catch-up', 'Tick off everything that is done, in one go') : ''}
     ${editor ? link('/jobs/new', 'New job', 'One date, every other date proposed') : ''}
     ${editor ? link('/settings', 'Settings', 'People, capacity, job types, blocked days, emails') : ''}
     ${d.person.is_owner ? link('/usage', 'Usage', 'Who opens the hub, how often, and what they do there') : ''}

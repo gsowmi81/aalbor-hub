@@ -17,3 +17,22 @@ A rule the dates don't keep: a step before the one it waits for, a pinned date c
 - **Change dates** opens the dates it's about.
 
 Each group folds. Tap the job's name to open it.
+
+## Sites coming up
+
+Every install starting in the next week, soonest first, with what is still missing in orange:
+
+- **No production plans in the hub**: add them under the job's Files.
+- **No installer named**: on the job, Steps → Install cabinets → **Change** → Who. Typing the installer's name makes their site link.
+- **(Name)'s link hasn't been sent**: **Send to WhatsApp** beside their name.
+- **(Name) hasn't opened the link**, or **hasn't opened the plans**: shown from the working day before the install.
+
+A job with nothing missing says **Set**. The jobs with something missing count on the Attention tab. **Send (day)'s sites to WhatsApp** writes tomorrow's check measures, installs and stone as one message for the site group.
+
+## Catch up
+
+**Catch up: tick off what's done** (Editors) lists every step dated today or earlier that isn't ticked, job by job, with a tick box each and one button to save them all. An install ticked this way goes to the site manager to confirm the gaps, the clean-up and the photos.
+
+## Ready to close
+
+At the bottom, for Editors: jobs with every step done (**Mark complete**) and rework with every item ticked (**Close the rework**, with rough extra hours and material dollars; 0 is fine). These don't count on the tab.

@@ -15,6 +15,9 @@ import { readCookie, requireRole, setCookie, Person } from './auth.js';
 import { readMultipart, FILE_LIMITS } from './upload.js';
 import { config } from '../config.js';
 import { jobTitle } from '../domain/checks.js';
+import { setStepDone } from '../db/edits.js';
+import { isPermissionError } from '../db/pool.js';
+import { deliverAll, materialsInNudges } from './nudges.js';
 
 const me = (req: Request): Person => req.person!;
 function takeFlash(req: Request, res: Response): string | null {
@@ -85,6 +88,32 @@ function itemFields(body: Record<string, unknown>) {
     lead_days: Math.round(num(body.lead_days ?? 5, 'Lead time')), minimum: optNum('minimum'), reorder_qty: optNum('reorder_qty'), bin: s('bin', 40), image_url: url,
     standing: body.standing === '1', needs_check: body.needs_check === '1', use_down: body.use_down === '1', active: body.active === '1', notes: s('notes', 300),
   };
+}
+
+/**
+ * Stock ticks the job's materials steps (George, 2 Dec 2026), so nobody ticks them by hand once a job's
+ * materials are in the hub. Materials ordered: every line is on hand or on an order that has been placed.
+ * Materials in: every line is on hand or picked. Ticks only; never unticks. Returns a few words for the message.
+ */
+export async function tickMaterialSteps(jobId: number, personId: number): Promise<string> {
+  const [materials, orders] = await Promise.all([loadMaterials(jobId), loadOrders({ open: true })]);
+  const r = readiness(materials, orders, jobId);
+  if (r.state === 'none') return '';
+  const want: string[] = [];
+  if (r.state !== 'short' && !orders.some((o) => o.job_id === jobId && o.status === 'listed')) want.push('materials_ordered');
+  if (r.state === 'ready') want.push('materials_in');
+  if (!want.length) return '';
+  const steps = (await pool.query(`select s.id, s.kind, s.job_id, j.client_name, j.suburb from steps s join jobs j on j.id = s.job_id
+    where s.job_id = $1 and s.kind = any($2) and s.label = '' and s.done_at is null and not s.not_needed`, [jobId, want])).rows;
+  if (!steps.length) return '';
+  try {
+    await withPerson(personId, async (db) => { for (const s of steps) await setStepDone(db, s.id, true); });
+  } catch (err) {
+    if (isPermissionError(err)) return ''; // a Viewer with the Stock tick can't tick steps; the office still can
+    throw err;
+  }
+  for (const s of steps.filter((x) => x.kind === 'materials_in')) await deliverAll(await materialsInNudges(s, { id: s.job_id, client_name: s.client_name, suburb: s.suburb }));
+  return ` ${steps.map((s) => (s.kind === 'materials_in' ? 'Materials in' : 'Materials ordered')).join(' and ')} ticked on the job.`;
 }
 
 export function stockRoutes(): express.Router {
@@ -278,7 +307,7 @@ export function stockRoutes(): express.Router {
     if (!o || o.status !== 'listed') throw new UserError('That line is not waiting to be ordered.');
     const expected = dateOf(req.body.expected, 'Expected');
     await withPerson(me(req).id, (db) => db.query(`update orders set status = 'ordered', ordered_on = $2, expected = $3, note = $4 where id = $1`, [id, today(), expected, String(req.body.note ?? '').trim().slice(0, 120)]));
-    flash(res, `${o.name} marked ordered${expected ? `, expected ${expected}` : ''}.`);
+    flash(res, `${o.name} marked ordered${expected ? `, expected ${expected}` : ''}.${o.job_id ? await tickMaterialSteps(o.job_id, me(req).id) : ''}`);
     res.redirect(`/stock/orders#o-${id}`);
   });
 
@@ -294,7 +323,7 @@ export function stockRoutes(): express.Router {
       // Stock that came in for a job is that job's: its line is now on hand.
       if (o.job_id) await db.query(`update job_materials set allocated = least(qty, allocated + $3) where job_id = $1 and item_id = $2`, [o.job_id, o.item_id, qty]);
     });
-    flash(res, `${qty} ${o.unit} of ${o.name} in${total < o.qty ? `; ${Math.round((o.qty - total) * 100) / 100} still to come` : ''}.`);
+    flash(res, `${qty} ${o.unit} of ${o.name} in${total < o.qty ? `; ${Math.round((o.qty - total) * 100) / 100} still to come` : ''}.${o.job_id ? await tickMaterialSteps(o.job_id, me(req).id) : ''}`);
     res.redirect(backTo(req, '/stock/orders'));
   });
 
@@ -504,7 +533,7 @@ export function stockRoutes(): express.Router {
         summary.push(`${name}: ${p.allocate ? `${p.allocate} from stock` : ''}${p.fromOrder ? `${p.allocate ? ', ' : ''}${p.fromOrder} on order` : ''}${p.toOrder ? `${p.allocate || p.fromOrder ? ', ' : ''}${p.toOrder} to order${p.orderBy ? ` by ${p.orderBy}` : ''}` : ''}${!p.allocate && !p.fromOrder && !p.toOrder ? 'already covered' : ''}`);
       }
     });
-    flash(res, `Sourced. ${summary.join(' · ')}`);
+    flash(res, `Sourced. ${summary.join(' · ')}${await tickMaterialSteps(jobId, me(req).id)}`);
     res.redirect(backTo(req, `/jobs/${jobId}#materials`));
   });
 

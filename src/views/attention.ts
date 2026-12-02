@@ -7,6 +7,7 @@ import { Person } from '../web/auth.js';
 import { decidedItem, decisionItem, ItemContext, overdueItem, StoredDecision } from './items.js';
 import type { IssueRow } from '../db/queries.js';
 import { issueItem } from './issues.js';
+import { sitesPanel, tidyPanel, TidyView, WatchView } from './watch.js';
 
 export interface AttentionData {
   person: Person;
@@ -19,6 +20,9 @@ export interface AttentionData {
   issues: IssueRow[];
   /** Jobs that can't cut: short, or waiting on an order due after the factory date (R20). */
   short: { jobId: number; state: string; expected: string | null; factoryDate: string | null; short: string[] }[];
+  /** Sites coming up, and finished work still open (George, 2 Dec 2026). */
+  sites: WatchView;
+  tidy: TidyView;
 }
 
 export function attentionPage(d: AttentionData): Html {
@@ -35,7 +39,8 @@ export function attentionPage(d: AttentionData): Html {
   for (const x of pending) if (x.jobId) groupFor(x.jobId).decisions.push(x);
   const general = pending.filter((x) => !x.jobId);
   const ordered = [...groups.values()].sort((a, b) => installOf(a.job.id).localeCompare(installOf(b.job.id)) || a.job.client_name.localeCompare(b.job.client_name));
-  const total = d.overdue.length + pending.length + d.issues.length + d.short.length;
+  const siteWarn = d.sites.watch.filter((w) => w.warn.length).length;
+  const total = d.overdue.length + pending.length + d.issues.length + d.short.length + siteWarn;
 
   const summary = (g: { job: JobRow; overdue: StepRow[]; decisions: Decision[] }) => {
     const parts = [g.overdue.length ? `${g.overdue.length} overdue` : '', g.decisions.length ? `${g.decisions.length} to decide` : ''].filter(Boolean).join(' · ');
@@ -48,6 +53,7 @@ export function attentionPage(d: AttentionData): Html {
   <div class="tiles">
     <a class="tile${d.issues.length ? ' over' : ''}" href="#flags"><b>${d.issues.length}</b><span>Flagged</span><small>Problems from the floor</small></a>
     ${d.short.length ? html`<a class="tile over" href="#short"><b>${d.short.length}</b><span>Short</span><small>Materials not in for the factory</small></a>` : ''}
+    ${d.sites.watch.length ? html`<a class="tile${siteWarn ? ' warn' : ''}" href="#sites"><b>${siteWarn}</b><span>Sites to sort</span><small>${d.sites.watch.length} ${d.sites.watch.length === 1 ? 'install' : 'installs'} in the next week</small></a>` : ''}
     <a class="tile over" href="#jobs"><b>${d.overdue.length}</b><span>Overdue</span><small>Date passed, not ticked</small></a>
     <a class="tile warn" href="#jobs"><b>${pending.length}</b><span>To decide</span><small>${general.length ? `${general.length} about capacity` : 'Dates and clashes'}</small></a>
     <a class="tile" href="#decided"><b>${decided.length}</b><span>Decided</span><small>OK'd as is</small></a>
@@ -55,8 +61,10 @@ export function attentionPage(d: AttentionData): Html {
   ${d.short.length ? html`<section class="panel" id="short" style="gap:4px"><div class="row"><h2>Short for the factory</h2><span class="muted small">Materials the job needs that are not on hand, or on order for after its factory date.</span></div>
     ${d.short.sort((a, b) => (a.factoryDate ?? '9999').localeCompare(b.factoryDate ?? '9999')).map((s) => { const j = jobById.get(s.jobId); return j ? html`<div class="item"><div class="what"><div><a href="/jobs/${j.id}#materials" style="color:inherit">${jobTitle(j)}</a> · factory ${s.factoryDate ? fmtShort(s.factoryDate) : 'not dated'}</div><div class="muted small">${s.short.join(' · ')}</div></div><a class="btn small" href="/jobs/${j.id}#materials">Open</a></div>` : ''; })}</section>` : ''}
   ${d.issues.length ? html`<section class="panel" id="flags" style="gap:4px"><div class="row"><h2>Flagged problems</h2><span class="muted small">Newest first. Fixed ones drop off.</span></div>${d.issues.map((i) => issueItem(i, d.person, '/attention#flags'))}</section>` : ''}
+  ${sitesPanel(d.sites)}
   <section class="panel" id="jobs">
     <div class="row"><h2>${total ? `${ordered.length} ${ordered.length === 1 ? 'job needs' : 'jobs need'} a look` : 'Nothing needs a look'}</h2><span class="muted small">Soonest install first. Tap a job to see its items.</span></div>
+    ${d.person.role === 'editor' && d.overdue.length ? html`<div class="acts"><a class="btn small" href="/catch-up">Catch up: tick off what's done</a></div>` : ''}
     ${ordered.map((g, i) => html`<details class="att"${i < 2 ? html` open` : ''}>${summary(g)}
       <div class="att-body">
         ${g.overdue.map((s) => overdueItem(s, c, false))}
@@ -67,6 +75,7 @@ export function attentionPage(d: AttentionData): Html {
       <div class="att-body">${general.map((x) => decisionItem(x, c, false))}</div></details>` : ''}
     ${!total ? html`<p style="font-weight:600">Nothing overdue, nothing to decide.</p>` : ''}
   </section>
+  ${tidyPanel(d.tidy)}
   <section class="panel" id="decided">
     <details><summary style="cursor:pointer"><h2 style="display:inline">Decided</h2> <span class="muted small">${decided.length} OK'd as is. They come back if their dates change.</span></summary>
       <div style="padding-top:8px">${decided.length ? decided.map((x) => decidedItem(x, d.stored.get(x.key)!, c)) : html`<p class="muted">Nothing yet.</p>`}</div></details>

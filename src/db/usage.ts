@@ -104,3 +104,16 @@ export async function loadFileSeen(jobId: number): Promise<Map<number, Seen[]>> 
   for (const r of rows) out.set(r.file_id, [...(out.get(r.file_id) ?? []), { person_id: r.person_id, name: r.name, at: r.at }]);
   return out;
 }
+
+/** For the office's "Sites coming up" (siteWatch()): live installer links, each job's current production plans, and who has opened them. */
+export async function loadWatchData(): Promise<import('../domain/sitewatch.js').WatchData> {
+  const [links, plans, opened] = await Promise.all([
+    pool.query(`select l.id, l.job_id, l.person_id, p.name as person_name, l.token, l.last_used_at, l.shared_at
+      from site_links l join people p on p.id = l.person_id where l.revoked_at is null and p.active order by l.id`),
+    pool.query(`select distinct on (job_id) job_id, id as file_id, version from job_files where kind = 'production_plans' order by job_id, version desc`),
+    pool.query(`select distinct file_id, person_id from visits where file_id is not null`),
+  ]);
+  const seen = new Map<number, Set<number>>();
+  for (const r of opened.rows) seen.set(r.file_id, (seen.get(r.file_id) ?? new Set<number>()).add(r.person_id));
+  return { links: links.rows, plans: new Map(plans.rows.map((r) => [r.job_id, { file_id: r.file_id, version: r.version }])), opened: seen };
+}

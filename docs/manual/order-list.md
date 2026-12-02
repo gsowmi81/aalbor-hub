@@ -9,3 +9,5 @@ More → Stock → Order list. Open lines grouped by supplier, each saying what 
 - **Received and dropped** folds away at the bottom.
 
 Christine runs the list. The factory can mark lines **In** as deliveries arrive.
+
+**The job's steps tick themselves.** When the last line for a job is marked **Ordered**, the hub ticks that job's **Materials ordered**. When the last of it is marked **In** (or it all came from the shelf), it ticks **Materials in** and tells the factory. This only happens for jobs whose materials are loaded in the hub; it never unticks.
