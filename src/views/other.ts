@@ -7,6 +7,7 @@ import type { IssueType } from '../db/queries.js';
 import type { FullJob, ReworkFull } from '../db/queries.js';
 import type { AnchorKind, Template } from '../domain/schedule.js';
 import { can, Person } from '../web/auth.js';
+import { isSitePerson } from './sites.js';
 import { CAUSES, jobFields, raiseForm, responsibleBlock } from './job.js';
 import type { Responsible } from '../db/queries.js';
 
@@ -144,7 +145,8 @@ export function morePage(d: { person: Person; waiting: number }): Html {
     ${doer ? link('/pipeline', 'Pipeline', 'Every live job, stage by stage') : ''}
     ${doer ? link('/jobs', 'Jobs', 'Every job on one chart') : ''}
     ${doer || viewer ? link('/attention', 'Attention', 'Overdue, decisions and flags') : ''}
-    ${!doer ? link('/me', 'My day', 'Your steps this week, one Done button each') : ''}
+    ${!doer || isSitePerson(d.person) ? link('/me', 'My day', 'Your steps this week, one Done button each') : ''}
+    ${!isSitePerson(d.person) ? link('/sites', 'My sites', 'Jobs on site this week: photos, problem, finished') : ''}
     ${link('/rework', 'Rework', 'Raise it, date it, the monthly tally')}
     ${link('/load', 'Load', 'Hours booked against hours available, six weeks')}
     ${!doer && !(viewer && d.person.can_stock) ? link('/stock', 'Stock', 'What is on hand, what jobs need, what to order') : ''}

@@ -1,6 +1,7 @@
 import { html, Html } from '../web/html.js';
 import type { Person } from '../web/auth.js';
 import { config } from '../config.js';
+import { isSitePerson } from './sites.js';
 
 /** Shown at the top of every page of a preview copy, signed in or not. */
 export const previewBar = (): Html => config.preview
@@ -41,7 +42,7 @@ export function bare(title: string, body: Html): Html {
  * The tabs (George, 7 Nov 2026) are by role: Editors Board · Pipeline · Attention · Jobs · More; Doers My day · This job · Stock · More;
  * Viewers Board · Pipeline · Jobs · More (Stock too with the stock tick). A screen off the row lights More.
  */
-export type Tab = 'board' | 'pipeline' | 'me' | 'jobs' | 'attention' | 'more' | 'job' | 'rework' | 'suggestions' | 'new' | 'settings' | 'stock'
+export type Tab = 'board' | 'pipeline' | 'me' | 'sites' | 'jobs' | 'attention' | 'more' | 'job' | 'rework' | 'suggestions' | 'new' | 'settings' | 'stock'
   | 'coming-up';
 
 const ROLE_NAME = { editor: 'Editor', doer: 'Doer', viewer: 'Viewer' } as const;
@@ -55,9 +56,9 @@ export function page(opts: { title: string; tab: Tab; person: Person; flash?: st
   // Whatever is missing from a role's row is on More, so nothing is lost.
   const all: Record<string, [Tab, string | Html, string]> = {
     board: ['board', 'Board', '/board'], pipeline: ['pipeline', 'Pipeline', '/pipeline'], me: ['me', 'My day', '/me'], jobs: ['jobs', 'Jobs', '/jobs'],
-    attention: ['attention', att, '/attention'], more: ['more', more, '/more'], job: ['job', 'This job', '/jobs/last'], stock: ['stock', 'Stock', '/stock'],
+    sites: ['sites', 'My sites', '/sites'], attention: ['attention', att, '/attention'], more: ['more', more, '/more'], job: ['job', 'This job', '/jobs/last'], stock: ['stock', 'Stock', '/stock'],
   };
-  const row = p.role === 'doer' ? ['me', 'job', ...(p.can_stock || p.areas.includes('factory') || p.areas.includes('materials_in') ? ['stock'] : []), 'more'] : p.role === 'viewer' ? ['board', 'pipeline', 'jobs', ...(p.can_stock ? ['stock'] : []), 'more'] : ['board', 'pipeline', 'attention', 'jobs', 'more'];
+  const row = p.role === 'doer' ? [isSitePerson(p) ? 'sites' : 'me', 'job', ...(p.can_stock || p.areas.includes('factory') || p.areas.includes('materials_in') ? ['stock'] : []), 'more'] : p.role === 'viewer' ? ['board', 'pipeline', 'jobs', ...(p.can_stock ? ['stock'] : []), 'more'] : ['board', 'pipeline', 'attention', 'jobs', 'more'];
   const tabs = row.map((k) => all[k]);
   const wanted: Tab = opts.tab === 'coming-up' ? 'board' : opts.tab;
   const current: Tab = tabs.some(([t]) => t === wanted) ? wanted : 'more';

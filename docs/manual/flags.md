@@ -13,3 +13,7 @@ The same flag sent twice within ten minutes (a double tap) goes once.
 An installer's "something missing" on the site page is a flag of the kind Missing on site.
 
 **Photos.** Up to twelve in one send. The phone shrinks each one and sends them one at a time, with a line at the bottom counting them ("Sending photo 3 of 12"); keep the page open until it finishes. If reception drops, the ones that didn't go are named with **Try again**. **Add photos** under a flag you raised adds more while it's open, up to forty on one flag. The same goes for the installer's log and for install photos.
+
+**WhatsApp.** The office sees **Send to WhatsApp** on an open flag and **Tell (name) on WhatsApp** on an answered one. The hub writes the message; WhatsApp opens with it filled in and you pick the group or the person. The hub never sends anything by itself and holds no phone numbers.
+
+**Seen.** The office sees under each flag whether the person who looks after it has seen it, and whether whoever raised it has seen the answer.

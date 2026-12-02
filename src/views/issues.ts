@@ -6,11 +6,12 @@ import { KINDS, NOTE_MAX, StepKind } from '../domain/steps.js';
 import type { IssueRow, IssueType } from '../db/queries.js';
 import { can, Person } from '../web/auth.js';
 import { morePhotos, photoInput } from './photos.js';
+import { answerMessage, flagMessage, ReworkNext, waButton } from './whatsapp.js';
 
 /** The form, in a details box. Multipart, so photos come along; the page shrinks them first. */
-export function flagForm(opts: { jobId: number; stepId?: number | null; types: IssueType[]; back: string; label?: string; open?: boolean }): Html {
+export function flagForm(opts: { jobId: number; stepId?: number | null; types: IssueType[]; back: string; label?: string; open?: boolean; big?: boolean }): Html {
   const id = `flag-${opts.jobId}-${opts.stepId ?? 'job'}`;
-  return html`<details class="pop flag"${opts.open ? html` open` : ''}><summary class="btn small">${opts.label ?? 'Flag a problem'}</summary>
+  return html`<details class="pop flag"${opts.open ? html` open` : ''}><summary class="btn ${opts.big ? 'big' : 'small'}">${opts.label ?? 'Flag a problem'}</summary>
     <form class="popbody" method="post" action="/issues" enctype="multipart/form-data" data-photos>
       <input type="hidden" name="job_id" value="${opts.jobId}">${opts.stepId ? html`<input type="hidden" name="step_id" value="${opts.stepId}">` : ''}
       <input type="hidden" name="back" value="${opts.back}">
@@ -46,7 +47,7 @@ function seenLine(i: IssueRow): Html {
 /** An open rework on the flag's job, to close the flag against (George, 27 Nov 2026). */
 export interface OpenRework { id: number; cause: string | null; note: string }
 
-export function issueItem(i: IssueRow, person: Person, back: string, showJob = true, reworks?: OpenRework[]): Html {
+export function issueItem(i: IssueRow, person: Person, back: string, showJob = true, reworks?: OpenRework[], next?: ReworkNext): Html {
   const act = canAct(i, person) && i.status !== 'fixed';
   const step = i.step_label || (i.step_kind ? KINDS[i.step_kind as StepKind]?.label : '');
   return html`<div class="item stack issue st-${i.status}" id="i-${i.id}">
@@ -57,6 +58,7 @@ export function issueItem(i: IssueRow, person: Person, back: string, showJob = t
     <div>${showJob ? html`<a href="/jobs/${i.job_id}${i.step_id ? `#s-${i.step_id}` : ''}" style="color:inherit;font-weight:600">${i.client_name}${i.suburb ? ` · ${i.suburb}` : ''}</a>${step ? ` · ${step}` : ''}: ` : step ? html`<span class="muted">${step}: </span>` : ''}<span class="rwnote">${i.note}</span></div>
     ${i.photo_ids.length ? html`<div class="photos">${i.photo_ids.map((pid) => html`<a href="/issues/${i.id}/photos/${pid}" target="_blank" rel="noopener"><img src="/issues/${i.id}/photos/${pid}" alt="Photo on the flag" loading="lazy"></a>`)}</div>` : ''}
     ${can(person, 'editor') ? seenLine(i) : ''}
+    ${can(person, 'editor') && i.status === 'fixed' && i.raised_by && i.raised_by !== person.id ? html`<div class="acts">${waButton(answerMessage(i, next), `Tell ${(i.raised_by_name ?? 'them').split(' ')[0]} on WhatsApp`)}</div>` : ''}
     ${i.status !== 'fixed' && (i.raised_by === person.id || can(person, 'editor')) ? morePhotos(`/issues/${i.id}/photos`, back, i.photo_ids.length) : ''}
     ${i.status === 'fixed' ? html`<div class="muted small">Fixed by ${i.closed_by_name ?? 'someone'}${i.closed_at ? ` on ${fmtLong(sydneyDate(i.closed_at))}` : ''}${i.close_note ? `: ${i.close_note}` : ''}${i.rework_id ? html` · <a href="/jobs/${i.job_id}#rw-${i.rework_id}">see the rework</a>` : ''}</div>` : ''}
     ${act ? html`<div class="acts">
@@ -66,6 +68,7 @@ export function issueItem(i: IssueRow, person: Person, back: string, showJob = t
           <label class="f">What was done (optional)<input name="note" maxlength="300"></label>
           <div class="acts"><button class="btn primary small" type="submit">Mark fixed</button></div></form></details>
       ${can(person, 'editor') && !i.rework_id ? html`<a class="btn small" href="/jobs/${i.job_id}?flag=${i.id}#rework">Raise rework for this</a>` : ''}
+      ${can(person, 'editor') ? waButton(flagMessage(i)) : ''}
       ${can(person, 'editor') && !i.rework_id ? reworks === undefined
         ? html`<a class="btn small" href="/jobs/${i.job_id}#i-${i.id}">Already in a rework…</a>`
         : reworks.length ? html`<details class="pop" style="display:contents"><summary class="btn small">Already in a rework</summary>
@@ -78,13 +81,13 @@ export function issueItem(i: IssueRow, person: Person, back: string, showJob = t
 }
 
 /** The job's panel: open flags, then the form. */
-export function issuesPanel(d: { jobId: number; issues: IssueRow[]; person: Person; types: IssueType[]; back: string; reworks?: OpenRework[] }): Html {
+export function issuesPanel(d: { jobId: number; issues: IssueRow[]; person: Person; types: IssueType[]; back: string; reworks?: OpenRework[]; next?: ReworkNext }): Html {
   const open = d.issues.filter((i) => i.status !== 'fixed');
   const fixed = d.issues.filter((i) => i.status === 'fixed').slice(0, 5);
   return html`<section class="panel" id="flags" style="gap:8px">
     <div class="row"><h2>Flagged problems</h2><span class="muted small">${open.length ? `${open.length} open` : 'None open'}</span></div>
     ${open.map((i) => issueItem(i, d.person, d.back, false, d.reworks ?? []))}
-    ${fixed.length ? html`<details><summary class="muted small" style="cursor:pointer">${fixed.length} fixed</summary>${fixed.map((i) => issueItem(i, d.person, d.back, false))}</details>` : ''}
+    ${fixed.length ? html`<details><summary class="muted small" style="cursor:pointer">${fixed.length} fixed</summary>${fixed.map((i) => issueItem(i, d.person, d.back, false, undefined, d.next))}</details>` : ''}
     ${can(d.person, 'doer') ? flagForm({ jobId: d.jobId, types: d.types, back: d.back }) : ''}
   </section>`;
 }

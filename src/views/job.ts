@@ -8,6 +8,7 @@ import { can, Person } from '../web/auth.js';
 import type { FullJob, IssueRow, IssueType, JobFile, LogEntry, ReworkFull, Responsible } from '../db/queries.js';
 import { flagForm, issuesPanel } from './issues.js';
 import { asksOnDone, installDoneForm, installSummary } from './install.js';
+import { reworkNext } from './whatsapp.js';
 import { currentFiles, fileKindLabel, fileLink, filesPanel } from './files.js';
 import { materialsPanel, MaterialsView, readinessText } from './materials.js';
 import { siteSection } from './site.js';
@@ -105,7 +106,7 @@ function stepRow(s: Step, d: JobPageData, std: Step[]): Html {
   const box = html`<span class="box" aria-hidden="true">${on ? '✓' : ''}</span>`;
   const tickBtn = can(person, 'doer')
     ? !on && asksOnDone(s)
-      ? html`<div id="c-${s.id}" style="display:contents">${installDoneForm(s, back, box)}</div>`
+      ? html`<div id="c-${s.id}" style="display:contents">${installDoneForm(s, back, box, 'pop install', editor)}</div>`
       : html`<form method="post" action="/steps/${s.id}/done" id="c-${s.id}"><input type="hidden" name="done" value="${on ? '0' : '1'}"><input type="hidden" name="back" value="${back}">
         <button class="check" type="submit" aria-pressed="${on ? 'true' : 'false'}" aria-label="${stepLabel(s)}: ${on ? 'done, tap to untick' : 'tap when done'}">${box}</button></form>`
     : html`<span class="check" id="c-${s.id}">${box}</span>`;
@@ -254,7 +255,7 @@ export function jobPage(d: JobPageData): Html {
 
   ${materialsPanel(d.materials)}
   ${filesPanel({ jobId: job.id, files: d.files, person, back: `/jobs/${job.id}#files`, seen: d.fileSeen })}
-  ${issuesPanel({ jobId: job.id, issues: d.issues, person, types: d.issueTypes, back: `/jobs/${job.id}#flags`, reworks: d.rework.filter((r) => !r.closed_on) })}
+  ${issuesPanel({ jobId: job.id, issues: d.issues, person, types: d.issueTypes, back: `/jobs/${job.id}#flags`, reworks: d.rework.filter((r) => !r.closed_on), next: reworkNext(d.steps) })}
   ${siteSection(d.site)}
   ${editor ? tasksPanel(d, std.filter((s) => s.label)) : ''}
   ${reworkPanel(d, rw)}

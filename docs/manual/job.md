@@ -10,7 +10,7 @@ The job number and site start, the name, the scope, and pills: door finish, pain
 
 Every standard step in order, with this job's tasks after their area's step: tick, name, owner, date, pills (Done, Overdue, Confirmed or Provisional, Pinned, Installer finished).
 
-- **Tick** a step when it's done (Doers and Editors). Install cabinets asks about gaps and the site and takes photos.
+- **Tick** a step when it's done (Doers and Editors). Install cabinets asks about gaps and the site and takes photos. When the office ticks it for someone else, the two questions can be left blank: the site manager is then asked to confirm on My sites.
 - **Tap the date** to move it: a box with a date picker and the three choices (everything after it, keep the install date, only this one). Saves at once, confirmed. Editors.
 - **Pin** a promised date: nothing moves it until it's unpinned, and a clash with it needs a decision.
 - **Flag** a problem on that step.

@@ -1592,6 +1592,83 @@ describe('round five (George, 2 Dec 2026)', () => {
     });
   });
 
+  describe('My sites, the office tick and what became of a flag', () => {
+    let kelvin = 0; let job = 0; let measure = 0; let install = 0;
+    it('a site manager lands on My sites: a card per job with Photos, Problem and Finished', async () => {
+      await withSystem(async (db) => {
+        kelvin = (await db.query(`insert into people (name, email, role, areas) values ('Kelvin', 'kelvin@test.au', 'doer', '{install,measure}') returning id`)).rows[0].id;
+        await db.query(`insert into sessions (token_hash, person_id, expires_at) values ($1, $2, now() + interval '80 days')`, [crypto.createHash('sha256').update('kelvin-token').digest('hex'), kelvin]);
+        tokens.Kelvin = 'kelvin-token'; ids.Kelvin = kelvin;
+        job = (await db.query(`select j.id from jobs j where j.status = 'live' and (select count(*) from steps s where s.job_id = j.id and s.kind in ('check_measure', 'install') and s.label = '' and not s.not_needed) = 2 order by j.id desc limit 1`)).rows[0].id;
+        measure = (await db.query(`update steps set done_at = null, start_date = $2, end_date = null, owner = 'Gus' where job_id = $1 and kind = 'check_measure' and label = '' returning id`, [job, todaySydney()])).rows[0].id;
+        install = (await db.query(`update steps set done_at = null, gaps_adjusted = null, site_clean = null, start_date = $2, end_date = null, owner = 'Installer' where job_id = $1 and kind = 'install' and label = '' returning id`, [job, addDays(todaySydney(), 30)])).rows[0].id;
+      });
+      expect((await req('GET', '/', 'Kelvin')).location).toBe('/sites');
+      expect((await req('GET', '/', 'Phil')).location).toBe('/me');
+      const page = (await req('GET', '/sites', 'Kelvin')).text;
+      expect(page).toContain('<a href="/sites" aria-current="page">My sites</a>');
+      expect(page).toContain(`id="j-${job}"`);
+      for (const t of [`action="/jobs/${job}/site-log"`, '>Photos</summary>', '>Problem</summary>', '>Finished</summary>', `action="/steps/${measure}/done"`, 'Check measure done']) expect(page).toContain(t);
+      // The install is a month away: not on the card yet.
+      expect(page).not.toContain(`action="/steps/${install}/done"`);
+      expect((await req('GET', '/more', 'Kelvin')).text).toContain('href="/me"');
+    });
+
+    it('Photos on a card go to the job\'s site log, and Finished ticks with an Undo', async () => {
+      const r = await post(`/jobs/${job}/site-log`, 'Kelvin', multipart({ note: 'Walls out 10 mm at the fridge', back: `/sites#j-${job}` }, 3));
+      expect(r.headers.get('location')).toBe(`/sites#j-${job}`);
+      const l = await one(`select l.id, l.person_id, l.kind, (select count(*)::int from site_log_photos p where p.log_id = l.id) as photos from site_logs l where l.job_id = $1 order by l.id desc limit 1`, [job]);
+      expect([l.person_id, l.kind, l.photos]).toEqual([kelvin, 'log', 3]);
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toContain('Walls out 10 mm at the fridge');
+      expect(decodeURIComponent((await post(`/jobs/${job}/site-log`, 'Kelvin', multipart({ back: '/sites' }))).headers.get('set-cookie') ?? '')).toContain('Choose the photos first');
+      expect((await post(`/jobs/${job}/site-log`, 'Angela', multipart({}, 1))).status).toBe(403);
+      const done = await req('POST', `/steps/${measure}/done`, 'Kelvin', { done: '1', back: `/sites#j-${job}` });
+      expect(done.location).toBe(`/sites#j-${job}`);
+      expect((await one('select done_by from steps where id = $1', [measure])).done_by).toBe(kelvin);
+      const after = await fetch(`${base}/sites`, { headers: { Cookie: `hub_session=kelvin-token; hub_undo=${measure}` } });
+      expect(await after.text()).toContain('Ticked Check measure');
+    });
+
+    it('the office ticks an install without answering for the site; a site manager confirms it', async () => {
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toContain("Weren't on site? Leave both blank");
+      expect((await req('GET', `/jobs/${job}`, 'Kelvin')).text).not.toContain("Weren't on site?");
+      await post(`/steps/${install}/done`, 'Christine', multipart({ done: '1', back: `/jobs/${job}` }));
+      expect(await one('select done_at is not null as done, gaps_adjusted, site_clean from steps where id = $1', [install])).toEqual({ done: true, gaps_adjusted: null, site_clean: null });
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toContain('Site manager to confirm gaps, clean and photos');
+      const sites = (await req('GET', '/sites', 'Kelvin')).text;
+      expect(sites).toContain('Installs to confirm');
+      expect(sites).toContain(`action="/steps/${install}/confirm"`);
+      expect(decodeURIComponent((await post(`/steps/${install}/confirm`, 'Kelvin', multipart({ gaps: '1', back: '/sites' }))).headers.get('set-cookie') ?? '')).toContain('Answer both');
+      const ok = await post(`/steps/${install}/confirm`, 'Kelvin', multipart({ gaps: '1', clean: '0', back: '/sites' }, 2));
+      expect(ok.headers.get('location')).toBe('/sites');
+      expect(await one('select gaps_adjusted, site_clean, done_by, (select count(*)::int from step_photos p where p.step_id = steps.id) as photos from steps where id = $1', [install])).toEqual({ gaps_adjusted: true, site_clean: false, done_by: ids.Christine, photos: 2 });
+      expect((await req('GET', '/sites', 'Kelvin')).text).not.toContain(`action="/steps/${install}/confirm"`);
+      expect(decodeURIComponent((await post(`/steps/${install}/confirm`, 'Kelvin', multipart({ gaps: '1', clean: '1' }))).headers.get('set-cookie') ?? '')).toContain('already been confirmed');
+    });
+
+    it('whoever raised a flag sees what became of it, and the office can send it to WhatsApp', async () => {
+      await req('POST', '/issues', 'Kelvin', { job_id: String(job), type: 'rework_needed', note: 'End panel scratched, answer test' });
+      const i = await one(`select id from issues where note = 'End panel scratched, answer test'`);
+      expect((await req('GET', '/sites', 'Kelvin')).text).toContain('No answer yet');
+      const att = (await req('GET', '/attention', 'Christine')).text;
+      expect(att).toContain('https://wa.me/?text=FLAG%3A%20Rework%20needed');
+      expect(att).toContain(encodeURIComponent(`/jobs/${job}?via=wa#i-${i.id}`));
+      expect((await req('GET', '/attention', 'Angela')).text).not.toContain('wa.me');
+      // Christine raises the rework for it with a date, and closes the flag against it.
+      const d = addDays(todaySydney(), 5);
+      await req('POST', '/rework', 'Christine', { job_id: String(job), cause: 'install', note: 'Replace end panel', task_install: '1', hours_install: '2', start: d, flag_id: String(i.id), back: `/jobs/${job}` });
+      const rw = await one(`select id from rework where job_id = $1 and note = 'Replace end panel'`, [job]);
+      expect(rw).toBeDefined();
+      if ((await one('select status from issues where id = $1', [i.id])).status !== 'fixed') await req('POST', `/issues/${i.id}/rework`, 'Christine', { rework_id: String(rw.id) });
+      const sites = (await req('GET', '/sites', 'Kelvin')).text;
+      expect(sites).toContain('Answered');
+      expect(sites).toMatch(/Fix booked: [^<]+, \w{3} \d\d \w{3}/);
+      const jobPage = (await req('GET', `/jobs/${job}`, 'Christine')).text;
+      expect(jobPage).toContain('Tell Kelvin on WhatsApp');
+      expect(jobPage).toContain(encodeURIComponent('Kelvin, your flag on'));
+    });
+  });
+
   describe('photos: twelve in one go, one at a time, more after', () => {
     it('a flag takes twelve photos in one send and refuses thirteen', async () => {
       const job = await liveJob();

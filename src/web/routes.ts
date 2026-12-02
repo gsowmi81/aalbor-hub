@@ -14,6 +14,8 @@ import type { StoredDecision } from '../views/items.js';
 import { attentionPage } from '../views/attention.js';
 import { pipelinePage } from '../views/pipeline.js';
 import { jobDayPage, myDayPage } from '../views/me.js';
+import { isSitePerson, needsConfirm, sitesPage } from '../views/sites.js';
+import { reworkNext } from '../views/whatsapp.js';
 import { jobSheet } from '../views/sheet.js';
 import { asksOnDone } from '../views/install.js';
 import { loadStepPhotos, loadCurrentFiles, loadJobFiles } from '../db/queries.js';
@@ -176,7 +178,8 @@ export function routes(): express.Router {
   // ---------- Screens ----------
 
   // Doers land on My day; everyone else on the Board (George, 7 Nov 2026).
-  r.get('/', (req, res, next) => (me(req).role === 'doer' ? res.redirect('/me') : next()));
+  // Site managers land on My sites (George, 2 Dec 2026).
+  r.get('/', (req, res, next) => (me(req).role === 'doer' ? res.redirect(isSitePerson(me(req)) ? '/sites' : '/me') : next()));
 
   async function boardPage(req: Request, res: Response) {
     const b = await board();
@@ -231,6 +234,18 @@ export function routes(): express.Router {
     const undoStep = undoId ? all.steps.find((s) => s.id === undoId && s.done_at) : undefined;
     const body = myDayPage({ person: me(req), today: today(), jobs: all.jobs, steps: all.steps, message, types, issues: issues.filter((i) => i.responsible === me(req).id || i.raised_by === me(req).id), files: await loadCurrentFiles(), undo: undoStep, saturdays: (await loadRules()).saturday_working === 1 });
     res.send(page({ title: 'My day', tab: 'me', person: me(req), flash: takeFlash(req, res), body, sub: me(req).name }).value);
+  });
+
+  // My sites (George, 2 Dec 2026): a site manager's jobs this week, each with Photos, Problem and Finished.
+  r.get('/sites', async (req, res) => {
+    const [all, message, types, issues, files, rules] = await Promise.all([loadEverything(), appSetting('board_message'), loadIssueTypes(), loadIssues({ limit: 300 }), loadCurrentFiles(), loadRules()]);
+    const undoId = Number(readCookie(req, 'hub_undo')) || null;
+    if (undoId) setCookie(res, 'hub_undo', '', 0);
+    const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
+    const mine = issues.filter((i) => (i.raised_by === me(req).id && (i.status !== 'fixed' || (i.closed_at ?? '') > weekAgo)) || (i.responsible === me(req).id && i.status !== 'fixed'));
+    const body = sitesPage({ person: me(req), today: today(), jobs: all.jobs, steps: all.steps, files, types, issues: mine, next: reworkNext(all.steps), message,
+      undo: undoId ? all.steps.find((s) => s.id === undoId && s.done_at) : undefined, saturdays: rules.saturday_working === 1 });
+    res.send(page({ title: 'My sites', tab: 'sites', person: me(req), flash: takeFlash(req, res), body, sub: me(req).name }).value);
   });
 
   r.get('/load', async (req, res) => {
@@ -773,12 +788,32 @@ export function routes(): express.Router {
     });
     if (done && answers) photosFollow(res, fields, `/steps/${id}/photos`);
     // Undo on My day (George, 7 Nov 2026): the next My day page shows what was ticked with an Undo button.
-    if (done && !s.done_at && String(fields.back ?? '').startsWith('/me')) setCookie(res, 'hub_undo', String(id), 20);
+    if (done && !s.done_at && /^\/(me|sites)/.test(String(fields.back ?? ''))) setCookie(res, 'hub_undo', String(id), 20);
     // Materials in, ticked: the factory hears straight away (George, 7 Nov 2026).
     if (done && !s.done_at && s.kind === 'materials_in' && !s.label) {
       await deliverAll(await materialsInNudges(s, { id: s.job_id, client_name: s.client_name, suburb: s.suburb }));
     }
     res.redirect(backTo(req));
+  });
+
+  // The office ticked the install without the site answers (George, 2 Dec 2026): a site manager confirms the
+  // gaps, the clean-up and adds the photos. The tick itself stays as it was.
+  r.post('/steps/:id/confirm', doer, async (req, res) => {
+    const id = idParam(req);
+    const { fields, files } = await readMultipart(req);
+    req.body = fields;
+    const s = (await pool.query(`select id, job_id, kind, label, done_at, gaps_adjusted, site_clean from steps where id = $1`, [id])).rows[0];
+    if (!s || !needsConfirm(s)) throw new UserError('That install has already been confirmed.');
+    const yn = (v: unknown) => (v === '1' ? true : v === '0' ? false : null);
+    const gaps = yn(fields.gaps), clean = yn(fields.clean);
+    if (gaps === null || clean === null) throw new UserError('Answer both: gaps adjusted, and site left clean.');
+    await withPerson(me(req).id, async (db) => {
+      await db.query('update steps set gaps_adjusted = $2, site_clean = $3 where id = $1', [id, gaps, clean]);
+      for (const f of files.slice(0, MAX_PHOTOS)) await db.query('insert into step_photos (step_id, content_type, bytes, size) values ($1, $2, $3, $4)', [id, f.contentType, f.bytes, f.bytes.length]);
+    });
+    photosFollow(res, fields, `/steps/${id}/photos`);
+    flash(res, 'Install confirmed. Thanks.');
+    res.redirect(backTo(req, '/sites'));
   });
 
   // More install photos (George, 2 Dec 2026), with the tick or after it.

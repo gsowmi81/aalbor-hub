@@ -118,6 +118,25 @@ export function siteRoutes(): express.Router {
     await addPhotos(req, res, { table: 'site_log_photos', id, personId: me(req).id, back: scope ? '/site#log' : `/jobs/${l.job_id}#site`, flash });
   });
 
+  // Photos from site by someone signed in (George, 2 Dec 2026): a site manager's Photos button on My sites.
+  // They land in the job's site log beside the installer's.
+  r.post('/jobs/:id/site-log', doer, async (req, res) => {
+    const id = Number(req.params.id);
+    const { fields, files } = await readMultipart(req);
+    const note = String(fields.note ?? '').trim().slice(0, 1000);
+    if (!(await pool.query(`select 1 from jobs where id = $1`, [id])).rowCount) throw new UserError("That job isn't in the hub.");
+    if (!files.length && !(Number(fields.photos_follow) > 0)) throw new UserError('Choose the photos first.');
+    const logId = await withPerson(me(req).id, async (db) => {
+      const l = await db.query(`insert into site_logs (job_id, kind, note) values ($1, 'log', $2) returning id`, [id, note]);
+      await photosIn(db, l.rows[0].id, files);
+      return l.rows[0].id as number;
+    });
+    photosFollow(res, fields, `/site/logs/${logId}/photos`);
+    flash(res, "Sent. They're on the job's site log.");
+    const back = String(fields.back ?? '');
+    res.redirect(back.startsWith('/') && !back.startsWith('//') && !back.startsWith('/\\') ? back : `/jobs/${id}#site`);
+  });
+
   r.get('/site/logs/:id/photos/:pid', async (req, res) => {
     const id = Number(req.params.id);
     const pid = Number(req.params.pid);

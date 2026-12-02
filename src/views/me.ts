@@ -43,7 +43,7 @@ function stepRow(s: StepRow, j: FullJob, d: MyDayData, back: string, late: boole
   const over = !!s.start_date && lastDate(s)! < d.today;
   const canTick = can(d.person, 'doer') && !s.done_at;
   const done = asksOnDone(s)
-    ? installDoneForm(s, back, html`Done`, 'pop install me-install')
+    ? installDoneForm(s, back, html`Done`, 'pop install me-install', can(d.person, 'editor'))
     : html`<form method="post" action="/steps/${s.id}/done"><input type="hidden" name="done" value="1"><input type="hidden" name="back" value="${back}"><button class="btn primary" type="submit" aria-label="${stepLabel(s)} for ${j.client_name}: done">Done</button></form>`;
   return html`<div class="me-row lane-${rowOf(s)}${s.kind === 'rework' ? ' rw' : ''}${s.done_at ? ' done' : ''}" id="c-${s.id}">
     <div class="me-what">
