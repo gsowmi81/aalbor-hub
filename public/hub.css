@@ -547,3 +547,5 @@ table.usage tr.quiet td.full strong { color: var(--over); }
 .opart.na .op-what strong { color: var(--muted); }
 .opart .op-what { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .opart .op-acts { display: flex; gap: 6px; flex: 0 0 auto; }
+.opart.op-add { gap: 8px; } .opart.op-add input { flex: 1 1 auto; min-width: 0; min-height: 36px; }
+.opart .op-acts { align-items: center; flex-wrap: wrap; justify-content: flex-end; }

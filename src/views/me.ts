@@ -44,7 +44,8 @@ export function isMine(s: StepRow, p: Person): boolean {
 
 function stepRow(s: StepRow, j: FullJob, d: MyDayData, back: string, late: boolean, showJob: boolean): Html {
   const over = !!s.start_date && lastDate(s)! < d.today;
-  const canTick = can(d.person, 'doer') && !s.done_at;
+  // Only George and Christine tick Materials ordered (George, 3 Dec 2026).
+  const canTick = can(d.person, s.kind === 'materials_ordered' && !s.label ? 'editor' : 'doer') && !s.done_at;
   const done = asksOnDone(s)
     ? installDoneForm(s, back, html`Done`, 'pop install me-install', can(d.person, 'editor'))
     : html`<form method="post" action="/steps/${s.id}/done"><input type="hidden" name="done" value="1"><input type="hidden" name="back" value="${back}"><button class="btn primary" type="submit" aria-label="${stepLabel(s)} for ${j.client_name}: done">Done</button></form>`;

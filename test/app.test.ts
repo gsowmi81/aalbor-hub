@@ -1803,6 +1803,7 @@ describe('round five (George, 2 Dec 2026)', () => {
       // Viewers see the list and can't change it.
       expect((await req('GET', `/jobs/${job}`, 'Angela')).text).not.toContain(`action="/jobs/${job}/order-parts"`);
       expect((await req('POST', `/jobs/${job}/order-parts`, 'Angela', { part: 'board', state: 'ordered' })).status).toBe(403);
+      expect(page).toContain(`action="/jobs/${job}/order-parts/add"`);
       expect((await req('POST', `/jobs/${job}/order-parts`, 'Christine', { part: 'worktops', state: 'ordered' })).flash).toContain('Pick Ordered or N/A');
       for (const part of ['board', 'edge_tape', 'hinges', 'runners']) await req('POST', `/jobs/${job}/order-parts`, 'Christine', { part, state: 'ordered' });
       const five = await req('POST', `/jobs/${job}/order-parts`, 'Christine', { part: 'handles', state: 'na', back: `/jobs/${job}#s-${step}` });
@@ -1829,12 +1830,21 @@ describe('round five (George, 2 Dec 2026)', () => {
       expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toContain('Materials ordered: Hinges back to still to order');
     });
 
-    it('ticking the step itself, from anywhere, marks the orders still open as ordered and keeps the N/As', async () => {
-      await req('POST', `/steps/${step}/done`, 'Phil', { done: '1' });
+    it('only George and Christine tick an order or the step; ticking the step marks the open orders as ordered', async () => {
+      // A Doer sees the list without buttons and can't tick an order, the step, or get past the database.
+      const phil = (await req('GET', `/jobs/${job}`, 'Phil')).text;
+      expect(phil).toContain('George or Christine tick each order');
+      expect(phil).not.toContain(`action="/jobs/${job}/order-parts"`);
+      expect(phil).not.toContain(`action="/steps/${step}/done"`);
+      expect((await req('POST', `/jobs/${job}/order-parts`, 'Phil', { part: 'hinges', state: 'ordered' })).status).toBe(403);
+      expect((await req('POST', `/steps/${step}/done`, 'Phil', { done: '1' })).flash).toContain('Only George or Christine tick Materials ordered');
+      await expect(withPerson(ids.Phil, (db) => db.query(`insert into order_checks (job_id, part, state) values ($1, 'hinges', 'ordered')`, [job]))).rejects.toThrow(/Only George or Christine/);
+      expect((await state()).done.done).toBe(false);
+      await req('POST', `/steps/${step}/done`, 'George', { done: '1' });
       const s = await state();
-      expect(s.done).toEqual({ done: true, done_by: ids.Phil });
+      expect(s.done).toEqual({ done: true, done_by: ids.George });
       expect(s.parts).toEqual({ board: 'ordered', edge_tape: 'ordered', hinges: 'ordered', runners: 'ordered', handles: 'na', special_hardware: 'na' });
-      // A step ticked with no parts on record (before the checklist) reads as everything ordered, and marking one N/A keeps the tick.
+      // A step ticked with no orders on record (before the checklist) reads as everything ordered, and marking one N/A keeps the tick.
       const old = await withSystem(async (db) => {
         const o = (await db.query(`select s.id, s.job_id from steps s join jobs j on j.id = s.job_id where j.status = 'live' and s.kind = 'materials_ordered' and s.label = '' and not s.not_needed and s.job_id <> $1 limit 1`, [job])).rows[0];
         await db.query('update steps set done_at = now() where id = $1', [o.id]);
@@ -1845,6 +1855,37 @@ describe('round five (George, 2 Dec 2026)', () => {
       await req('POST', `/jobs/${old.job_id}/order-parts`, 'Christine', { part: 'handles', state: 'na' });
       expect((await one('select done_at is not null as done from steps where id = $1', [old.id])).done).toBe(true);
       expect((await one(`select count(*)::int as n, count(*) filter (where state = 'na')::int as na from order_checks where job_id = $1`, [old.job_id]))).toEqual({ n: 6, na: 1 });
+    });
+
+    it('an extra order can be added to one job: it counts like the six, and can be removed while still open', async () => {
+      // The step is ticked; a new order to place unticks it.
+      const add = await req('POST', `/jobs/${job}/order-parts/add`, 'Christine', { label: '  Benchtop   brackets ' });
+      expect(add.flash).toBe("Benchtop brackets added to this job's orders. Materials ordered is unticked.");
+      const x = await one(`select id, state, label from order_checks where job_id = $1 and part = 'extra'`, [job]);
+      expect([x.label, x.state]).toEqual(['Benchtop brackets', 'todo']);
+      expect((await state()).done.done).toBe(false);
+      const page = (await req('GET', `/jobs/${job}`, 'Christine')).text;
+      expect(page).toContain('6 of 7 settled');
+      expect(page).toContain('<strong>Benchtop brackets</strong>');
+      expect(page).toContain(`action="/jobs/${job}/order-parts/${x.id}/remove"`);
+      expect((await req('GET', '/me', 'Christine')).text).toContain('6 of 7 ordered or N/A · still to order: Benchtop brackets');
+      // No doubles, none of the six again, and not by a Doer.
+      expect((await req('POST', `/jobs/${job}/order-parts/add`, 'Christine', { label: 'benchtop brackets' })).flash).toContain('already on this job');
+      expect((await req('POST', `/jobs/${job}/order-parts/add`, 'Christine', { label: 'Hinges' })).flash).toContain('one of the six');
+      expect((await req('POST', `/jobs/${job}/order-parts/add`, 'Phil', { label: 'LED strip' })).status).toBe(403);
+      // Ordered: the step ticks again. Undo, then remove it: with nothing open the step ticks itself.
+      expect((await req('POST', `/jobs/${job}/order-parts`, 'Christine', { id: String(x.id), state: 'ordered' })).flash).toBe('Benchtop brackets: ordered. Every order is settled, so Materials ordered is ticked.');
+      expect((await req('POST', `/jobs/${job}/order-parts`, 'Christine', { id: String(x.id), state: 'todo' })).flash).toBe('Benchtop brackets: back to still to order. Materials ordered is unticked.');
+      expect((await req('POST', `/jobs/${job}/order-parts/${x.id}/remove`, 'Christine', {})).flash).toBe("Benchtop brackets taken off this job's orders. Every order is settled, so Materials ordered is ticked.");
+      expect((await state()).done.done).toBe(true);
+      const hist = (await req('GET', `/jobs/${job}`, 'Christine')).text;
+      expect(hist).toContain("Materials ordered: Benchtop brackets added to this job&#39;s orders");
+      expect(hist).toContain('6 of 6 settled');
+      // An extra on another job is its own: the id from one job can't be used on another.
+      const other = (await one(`select id from jobs where id <> $1 and status = 'live' limit 1`, [job])).id;
+      await req('POST', `/jobs/${other}/order-parts/add`, 'George', { label: 'LED strip' });
+      const y = await one(`select id from order_checks where job_id = $1 and part = 'extra'`, [other]);
+      expect((await req('POST', `/jobs/${job}/order-parts`, 'Christine', { id: String(y.id), state: 'ordered' })).flash).toContain('That extra order has gone');
     });
 
     it('the strip on a job shows every section', async () => {

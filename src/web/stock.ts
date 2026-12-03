@@ -106,14 +106,16 @@ export async function tickMaterialSteps(jobId: number, personId: number): Promis
   const steps = (await pool.query(`select s.id, s.kind, s.job_id, j.client_name, j.suburb from steps s join jobs j on j.id = s.job_id
     where s.job_id = $1 and s.kind = any($2) and s.label = '' and s.done_at is null and not s.not_needed`, [jobId, want])).rows;
   if (!steps.length) return '';
-  try {
-    await withPerson(personId, async (db) => { for (const s of steps) await setStepDone(db, s.id, true); });
-  } catch (err) {
-    if (isPermissionError(err)) return ''; // a Viewer with the Stock tick can't tick steps; the office still can
-    throw err;
+  // Each on its own: Materials ordered is the Editors' to tick, Materials in anyone's on the floor, and a
+  // Viewer with the Stock tick ticks neither. Whatever this person may not tick is left for the office.
+  const ticked: typeof steps = [];
+  for (const s of steps) {
+    try { await withPerson(personId, (db) => setStepDone(db, s.id, true)); ticked.push(s); }
+    catch (err) { if (!isPermissionError(err)) throw err; }
   }
-  for (const s of steps.filter((x) => x.kind === 'materials_in')) await deliverAll(await materialsInNudges(s, { id: s.job_id, client_name: s.client_name, suburb: s.suburb }));
-  return ` ${steps.map((s) => (s.kind === 'materials_in' ? 'Materials in' : 'Materials ordered')).join(' and ')} ticked on the job.`;
+  if (!ticked.length) return '';
+  for (const s of ticked.filter((x) => x.kind === 'materials_in')) await deliverAll(await materialsInNudges(s, { id: s.job_id, client_name: s.client_name, suburb: s.suburb }));
+  return ` ${ticked.map((s) => (s.kind === 'materials_in' ? 'Materials in' : 'Materials ordered')).join(' and ')} ticked on the job.`;
 }
 
 export function stockRoutes(): express.Router {

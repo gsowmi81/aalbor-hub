@@ -33,34 +33,77 @@ export async function setStepDone(db: Db, stepId: number, done: boolean, answers
     await db.query(`update steps set done_at = ${done ? 'coalesce(done_at, now())' : 'null'}, gaps_adjusted = $2, site_clean = $3 where id = $1`, [stepId, done ? answers.gaps_adjusted : null, done ? answers.site_clean : null]);
     return;
   }
-  // Materials ordered is the sum of its parts (George, 3 Dec 2026). Ticking the step says everything is ordered, so
-  // the parts still open are marked ordered with it. It can't be unticked while every part is settled: undo a part.
+  // Materials ordered is the sum of its orders (George, 3 Dec 2026). Ticking the step says everything is ordered, so
+  // the orders still open are marked ordered with it. It can't be unticked while every order is settled: undo one.
+  // Only Editors record an order, so only an Editor's tick gets this far (the database refuses the rest).
   const mo = (await db.query(`select job_id from steps where id = $1 and kind = 'materials_ordered' and label = ''`, [stepId])).rows[0];
   if (mo && !done && (await orderPartsSettled(db, mo.job_id))) throw new UserError('Every order on this job is ticked or N/A. Undo the one that is wrong under Materials ordered, and the step unticks itself.');
+  if (mo && done) await fillOrderParts(db, mo.job_id, true);
   await db.query(`update steps set done_at = ${done ? 'coalesce(done_at, now())' : 'null'}${done ? '' : ', gaps_adjusted = null, site_clean = null'} where id = $1`, [stepId]);
-  if (mo && done) {
-    await db.query(`insert into order_checks (job_id, part, state) select $1, p, 'ordered' from unnest($2::text[]) as p on conflict (job_id, part) do nothing`, [mo.job_id, ORDER_PARTS.map((p) => p.key)]);
-  }
 }
 
-async function orderPartsSettled(db: Db, jobId: number): Promise<boolean> {
-  return (await db.query('select count(*)::int as n from order_checks where job_id = $1', [jobId])).rows[0].n >= ORDER_PARTS.length;
+/** Every standard part without a row becomes ordered; with extras, the extra orders still open do too. */
+async function fillOrderParts(db: Db, jobId: number, extras: boolean): Promise<void> {
+  await db.query(`insert into order_checks (job_id, part, state) select $1, p, 'ordered' from unnest($2::text[]) as p
+    where not exists (select 1 from order_checks c where c.job_id = $1 and c.part = p)`, [jobId, ORDER_PARTS.map((p) => p.key)]);
+  if (extras) await db.query(`update order_checks set state = 'ordered', set_at = now() where job_id = $1 and part = 'extra' and state = 'todo'`, [jobId]);
 }
+
+/** All six standard orders are ordered or N/A, and no extra order is still open. */
+async function orderPartsSettled(db: Db, jobId: number): Promise<boolean> {
+  const r = (await db.query(`select count(*) filter (where part <> 'extra')::int as std, count(*) filter (where state = 'todo')::int as open from order_checks where job_id = $1`, [jobId])).rows[0];
+  return r.std >= ORDER_PARTS.length && r.open === 0;
+}
+
+/** The step follows its orders: ticked once every one is settled, unticked when one is open. */
+async function syncOrderedStep(db: Db, jobId: number, wasDone: boolean, stepId: number | undefined): Promise<{ stepDone: boolean; changed: boolean }> {
+  const settled = await orderPartsSettled(db, jobId);
+  if (!stepId) return { stepDone: false, changed: false };
+  if (settled !== wasDone) await db.query(`update steps set done_at = ${settled ? 'now()' : 'null'} where id = $1`, [stepId]);
+  return { stepDone: settled, changed: settled !== wasDone };
+}
+
+const orderedStep = async (db: Db, jobId: number) => (await db.query(`select id, done_at from steps where job_id = $1 and kind = 'materials_ordered' and label = '' and not not_needed`, [jobId])).rows[0] as { id: number; done_at: string | null } | undefined;
 
 /**
- * One part of Materials ordered: ordered, N/A, or back to still to order (George, 3 Dec 2026). The step follows:
- * ticked once every part is settled, unticked when one is reopened. Returns whether the step is now ticked.
+ * One order under Materials ordered (George, 3 Dec 2026): ordered, N/A, or back to still to order. `which` is one
+ * of the six standard parts, or the id of an extra order on this job. Returns whether the step is now ticked.
  */
-export async function setOrderPart(db: Db, jobId: number, part: OrderPart, state: 'ordered' | 'na' | 'todo'): Promise<{ stepDone: boolean; changed: boolean }> {
-  const step = (await db.query(`select id, done_at from steps where job_id = $1 and kind = 'materials_ordered' and label = '' and not not_needed`, [jobId])).rows[0];
-  // A step ticked without its parts on record (before the checklist, or by an import) had everything ordered.
-  if (step?.done_at) await db.query(`insert into order_checks (job_id, part, state) select $1, p, 'ordered' from unnest($2::text[]) as p on conflict (job_id, part) do nothing`, [jobId, ORDER_PARTS.map((p) => p.key)]);
-  if (state === 'todo') await db.query('delete from order_checks where job_id = $1 and part = $2', [jobId, part]);
-  else await db.query(`insert into order_checks (job_id, part, state) values ($1, $2, $3) on conflict (job_id, part) do update set state = excluded.state, set_at = now() where order_checks.state <> excluded.state`, [jobId, part, state]);
-  const settled = await orderPartsSettled(db, jobId);
-  if (!step) return { stepDone: false, changed: false };
-  if (settled !== !!step.done_at) await db.query(`update steps set done_at = ${settled ? 'now()' : 'null'} where id = $1`, [step.id]);
-  return { stepDone: settled, changed: settled !== !!step.done_at };
+export async function setOrderPart(db: Db, jobId: number, which: OrderPart | number, state: 'ordered' | 'na' | 'todo'): Promise<{ stepDone: boolean; changed: boolean; label: string }> {
+  const step = await orderedStep(db, jobId);
+  // A step ticked without its orders on record (before the checklist, or by an import) had everything ordered.
+  if (step?.done_at) await fillOrderParts(db, jobId, false);
+  let label: string;
+  if (typeof which === 'number') {
+    const r = await db.query(`update order_checks set state = $3, set_at = now() where id = $1 and job_id = $2 and part = 'extra' returning label`, [which, jobId, state]);
+    if (!r.rowCount) throw new UserError('That extra order has gone.');
+    label = r.rows[0].label;
+  } else {
+    label = ORDER_PARTS.find((p) => p.key === which)!.label;
+    if (state === 'todo') await db.query('delete from order_checks where job_id = $1 and part = $2', [jobId, which]);
+    else {
+      const up = await db.query(`update order_checks set state = $3, set_at = now() where job_id = $1 and part = $2 and state <> $3`, [jobId, which, state]);
+      if (!up.rowCount) await db.query(`insert into order_checks (job_id, part, state) select $1, $2, $3 where not exists (select 1 from order_checks where job_id = $1 and part = $2)`, [jobId, which, state]);
+    }
+  }
+  return { ...(await syncOrderedStep(db, jobId, !!step?.done_at, step?.id)), label };
+}
+
+/** An extra order on one job (George, 3 Dec 2026): something outside the six, to order like the rest. */
+export async function addOrderExtra(db: Db, jobId: number, label: string): Promise<{ stepDone: boolean; changed: boolean }> {
+  const step = await orderedStep(db, jobId);
+  if (step?.done_at) await fillOrderParts(db, jobId, false);
+  if ((await db.query(`select 1 from order_checks where job_id = $1 and part = 'extra' and lower(label) = lower($2)`, [jobId, label])).rowCount) throw new UserError(`"${label}" is already on this job's list.`);
+  if (ORDER_PARTS.some((p) => p.label.toLowerCase() === label.toLowerCase())) throw new UserError(`${label} is one of the six already on the list.`);
+  await db.query(`insert into order_checks (job_id, part, label, state) values ($1, 'extra', $2, 'todo')`, [jobId, label]);
+  return syncOrderedStep(db, jobId, !!step?.done_at, step?.id);
+}
+
+export async function removeOrderExtra(db: Db, jobId: number, id: number): Promise<{ stepDone: boolean; changed: boolean; label: string }> {
+  const step = await orderedStep(db, jobId);
+  const r = await db.query(`delete from order_checks where id = $1 and job_id = $2 and part = 'extra' returning label`, [id, jobId]);
+  if (!r.rowCount) throw new UserError('That extra order has gone.');
+  return { ...(await syncOrderedStep(db, jobId, !!step?.done_at, step?.id)), label: r.rows[0].label };
 }
 
 export async function setJobStatus(db: Db, jobId: number, status: string): Promise<void> {

@@ -288,10 +288,10 @@ export async function loadResponsible(personId: number): Promise<Map<number, Res
 
 // ---------- Materials ordered, part by part (George, 3 Dec 2026) ----------
 
-export interface OrderCheck { job_id: number; part: string; state: 'ordered' | 'na'; set_by_name: string | null; set_at: string }
+export interface OrderCheck { id: number; job_id: number; part: string; label: string; state: 'todo' | 'ordered' | 'na'; set_by_name: string | null; set_at: string }
 
 /** The settled parts of Materials ordered, for one job or every job. A part with no row is still to order. */
 export async function loadOrderChecks(jobId?: number): Promise<OrderCheck[]> {
-  return (await pool.query(`select c.job_id, c.part, c.state, p.name as set_by_name, c.set_at from order_checks c left join people p on p.id = c.set_by
+  return (await pool.query(`select c.id, c.job_id, c.part, c.label, c.state, p.name as set_by_name, c.set_at from order_checks c left join people p on p.id = c.set_by
     ${jobId ? 'where c.job_id = $1' : ''} order by c.job_id, c.id`, jobId ? [jobId] : [])).rows;
 }

@@ -20,8 +20,8 @@ import { reworkNext } from '../views/whatsapp.js';
 import { jobSheet } from '../views/sheet.js';
 import { asksOnDone } from '../views/install.js';
 import { loadStepPhotos, loadCurrentFiles, loadJobFiles, loadOrderChecks } from '../db/queries.js';
-import { isOrderPart, ORDER_PARTS } from '../domain/steps.js';
-import { setOrderPart } from '../db/edits.js';
+import { isOrderPart } from '../domain/steps.js';
+import { addOrderExtra, removeOrderExtra, setOrderPart } from '../db/edits.js';
 import { FILE_KINDS } from '../views/files.js';
 import { FILE_LIMITS } from './upload.js';
 import { newTvKey } from './tv.js';
@@ -781,6 +781,8 @@ export function routes(): express.Router {
     const s = (await pool.query(`select s.id, s.job_id, s.kind, s.rework_id, s.rework_area, s.label, s.start_date, s.end_date, s.confirmed, s.owner, s.done_at, s.pinned, s.hours,
       j.client_name, j.suburb from steps s join jobs j on j.id = s.job_id where s.id = $1`, [id])).rows[0];
     if (!s) throw new UserError('That step has gone.');
+    // Only George and Christine say the materials are ordered (George, 3 Dec 2026). The database refuses the rest too.
+    if (s.kind === 'materials_ordered' && !s.label && me(req).role !== 'editor') throw new UserError('Only George or Christine tick Materials ordered.');
     // Install cabinets (George, 7 Nov 2026; R13): gaps adjusted? site left clean? and photos.
     const yn = (v: unknown) => (v === '1' ? true : v === '0' ? false : null);
     const answers = asksOnDone(s) ? { gaps_adjusted: yn(fields.gaps), site_clean: yn(fields.clean) } : undefined;
@@ -830,16 +832,33 @@ export function routes(): express.Router {
     await addPhotos(req, res, { table: 'step_photos', id, personId: me(req).id, back: `/jobs/${s.job_id}#s-${id}`, flash });
   });
 
-  // Materials ordered, part by part (George, 3 Dec 2026): Ordered, N/A, or back to still to order. The step follows.
-  r.post('/jobs/:id/order-parts', doer, async (req, res) => {
+  // Materials ordered, order by order (George, 3 Dec 2026): Ordered, N/A, or back to still to order; and extra
+  // orders added to one job. The step follows. Editors only: George and Christine say an order is placed.
+  const stepNote = (r2: { changed: boolean; stepDone: boolean }) => (r2.changed ? (r2.stepDone ? ' Every order is settled, so Materials ordered is ticked.' : ' Materials ordered is unticked.') : '');
+  r.post('/jobs/:id/order-parts', editor, async (req, res) => {
     const id = idParam(req);
+    const extraId = Number(req.body.id) || null;
     const part = req.body.part;
     const state = String(req.body.state ?? '');
-    if (!isOrderPart(part) || !['ordered', 'na', 'todo'].includes(state)) throw new UserError('Pick Ordered or N/A for one of the orders.');
+    if ((!extraId && !isOrderPart(part)) || !['ordered', 'na', 'todo'].includes(state)) throw new UserError('Pick Ordered or N/A for one of the orders.');
     if (!(await pool.query('select 1 from jobs where id = $1', [id])).rowCount) throw new UserError("That job isn't in the hub.");
-    const r2 = await withPerson(me(req).id, (db) => setOrderPart(db, id, part, state as 'ordered' | 'na' | 'todo'));
-    const label = ORDER_PARTS.find((p) => p.key === part)!.label;
-    flash(res, `${label}: ${state === 'ordered' ? 'ordered' : state === 'na' ? 'N/A on this job' : 'back to still to order'}.${r2.changed ? (r2.stepDone ? ' Every order is settled, so Materials ordered is ticked.' : ' Materials ordered is unticked.') : ''}`);
+    const r2 = await withPerson(me(req).id, (db) => setOrderPart(db, id, extraId ?? part, state as 'ordered' | 'na' | 'todo'));
+    flash(res, `${r2.label}: ${state === 'ordered' ? 'ordered' : state === 'na' ? 'N/A on this job' : 'back to still to order'}.${stepNote(r2)}`);
+    res.redirect(backTo(req, `/jobs/${id}#steps`));
+  });
+  r.post('/jobs/:id/order-parts/add', editor, async (req, res) => {
+    const id = idParam(req);
+    const label = String(req.body.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!label) throw new UserError('Name the order to add.');
+    if (!(await pool.query('select 1 from jobs where id = $1', [id])).rowCount) throw new UserError("That job isn't in the hub.");
+    const r2 = await withPerson(me(req).id, (db) => addOrderExtra(db, id, label));
+    flash(res, `${label} added to this job's orders.${stepNote(r2)}`);
+    res.redirect(backTo(req, `/jobs/${id}#steps`));
+  });
+  r.post('/jobs/:id/order-parts/:xid/remove', editor, async (req, res) => {
+    const id = idParam(req);
+    const r2 = await withPerson(me(req).id, (db) => removeOrderExtra(db, id, Number(req.params.xid)));
+    flash(res, `${r2.label} taken off this job's orders.${stepNote(r2)}`);
     res.redirect(backTo(req, `/jobs/${id}#steps`));
   });
 

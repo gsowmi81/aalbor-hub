@@ -108,7 +108,7 @@ function stepRow(s: Step, d: JobPageData, std: Step[]): Html {
   const back = `/jobs/${job.id}#c-${s.id}`;
   const cls = ['step', on ? 'done' : '', over ? 'over' : '', !on && s.start_date && !s.confirmed ? 'prov' : '', s.pinned ? 'pinned' : ''].filter(Boolean).join(' ');
   const box = html`<span class="box" aria-hidden="true">${on ? '✓' : ''}</span>`;
-  const tickBtn = can(person, 'doer')
+  const tickBtn = can(person, s.kind === 'materials_ordered' && !s.label ? 'editor' : 'doer')
     ? !on && asksOnDone(s)
       ? html`<div id="c-${s.id}" style="display:contents">${installDoneForm(s, back, box, 'pop install', editor)}</div>`
       : html`<form method="post" action="/steps/${s.id}/done" id="c-${s.id}"><input type="hidden" name="done" value="${on ? '0' : '1'}"><input type="hidden" name="back" value="${back}">
@@ -496,9 +496,11 @@ export function describe(e: LogEntry, stepName: (id: string) => string): string 
     return e.action === 'insert' ? `File added, ${label}` : e.action === 'delete' ? `File removed, ${label}` : `File changed, ${label}`;
   }
   if (e.table_name === 'order_checks') {
-    const c = (e.after ?? e.before ?? {}) as { part?: string; state?: string };
-    const label = ORDER_PARTS.find((p) => p.key === c.part)?.label ?? 'A part';
-    return e.action === 'delete' ? `Materials ordered: ${label} back to still to order` : `Materials ordered: ${label} ${c.state === 'na' ? 'marked N/A' : 'ordered'}`;
+    const c = (e.after ?? e.before ?? {}) as { part?: string; state?: string; label?: string };
+    const label = c.label || (ORDER_PARTS.find((p) => p.key === c.part)?.label ?? 'An order');
+    if (c.part === 'extra' && e.action === 'insert') return `Materials ordered: ${label} added to this job's orders`;
+    if (c.part === 'extra' && e.action === 'delete') return `Materials ordered: ${label} taken off this job's orders`;
+    return e.action === 'delete' || c.state === 'todo' ? `Materials ordered: ${label} back to still to order` : `Materials ordered: ${label} ${c.state === 'na' ? 'marked N/A' : 'ordered'}`;
   }
   const what = e.table_name === 'jobs' ? 'Job' : e.table_name === 'rework' ? 'Rework' : stepName(e.record_id);
   if (e.action === 'insert') return `${what} added`;

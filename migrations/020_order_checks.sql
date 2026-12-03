@@ -1,18 +1,23 @@
 -- Materials ordered is a checklist (George, 3 Dec 2026): the orders for a job go to different suppliers, so the
 -- step breaks out into board, edge tape, hinges, runners, handles and special hardware, each ordered or not
--- needed on this job. A row is a part that is settled; no row means still to order. The step is ticked when all
--- six are settled.
+-- needed on this job, plus any extra order added to one job. The step is ticked when every one is settled.
+--
+-- A standard part has a row once it is settled (ordered or N/A); no row means still to order. An extra order
+-- (part 'extra', with its name in label) has a row from the moment it is added, as 'todo'.
 create table order_checks (
   id      serial primary key,
   job_id  integer not null references jobs (id) on delete cascade,
-  part    text not null check (part in ('board', 'edge_tape', 'hinges', 'runners', 'handles', 'special_hardware')),
-  state   text not null check (state in ('ordered', 'na')),
+  part    text not null check (part in ('board', 'edge_tape', 'hinges', 'runners', 'handles', 'special_hardware', 'extra')),
+  label   text not null default '',
+  state   text not null check (state in ('todo', 'ordered', 'na')),
   set_by  integer references people (id),
   set_at  timestamptz not null default now(),
-  unique (job_id, part)
+  check ((part = 'extra') = (label <> '')),
+  check (part = 'extra' or state <> 'todo')
 );
+create unique index order_checks_one on order_checks (job_id, part, lower(label));
 
--- Whoever may tick the step may tick its parts: Editors and Doers. Viewers look.
+-- Only the Editors, George and Christine, say an order has been placed (George, 3 Dec 2026).
 create function hub_order_checks_guard() returns trigger language plpgsql
 set search_path = public, pg_temp as $$
 declare
@@ -26,13 +31,13 @@ begin
     return coalesce(new, old);
   end if;
   select role into r from people where id = actor::integer and active;
-  if r in ('editor', 'doer') then
+  if r = 'editor' then
     if tg_op <> 'DELETE' then
       new.set_by := actor::integer;
     end if;
     return coalesce(new, old);
   end if;
-  raise exception 'Viewers can''t change anything' using errcode = '42501';
+  raise exception 'Only George or Christine tick an order as placed' using errcode = '42501';
 end $$;
 create trigger order_checks_guard before insert or update or delete on order_checks for each row execute function hub_order_checks_guard();
 create trigger order_checks_log after insert or update or delete on order_checks for each row execute function hub_log();
