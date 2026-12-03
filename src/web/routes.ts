@@ -19,7 +19,9 @@ import { isSitePerson, needsConfirm, sitesPage } from '../views/sites.js';
 import { reworkNext } from '../views/whatsapp.js';
 import { jobSheet } from '../views/sheet.js';
 import { asksOnDone } from '../views/install.js';
-import { loadStepPhotos, loadCurrentFiles, loadJobFiles } from '../db/queries.js';
+import { loadStepPhotos, loadCurrentFiles, loadJobFiles, loadOrderChecks } from '../db/queries.js';
+import { isOrderPart, ORDER_PARTS } from '../domain/steps.js';
+import { setOrderPart } from '../db/edits.js';
 import { FILE_KINDS } from '../views/files.js';
 import { FILE_LIMITS } from './upload.js';
 import { newTvKey } from './tv.js';
@@ -230,13 +232,13 @@ export function routes(): express.Router {
     if (job) {
       // From the job sheet's QR code (George, 7 Nov 2026): this job's open steps, whoever's they are.
       setCookie(res, 'hub_lastjob', String(job.id), 90 * 86400);
-      const body = jobDayPage({ person: me(req), today: today(), jobs: all.jobs, steps: all.steps, message, types, issues: issues.filter((i) => i.job_id === job.id), stepPhotos: await loadStepPhotos(job.id), files: await loadCurrentFiles() }, job);
+      const body = jobDayPage({ person: me(req), today: today(), jobs: all.jobs, steps: all.steps, message, types, issues: issues.filter((i) => i.job_id === job.id), stepPhotos: await loadStepPhotos(job.id), files: await loadCurrentFiles(), orderChecks: await loadOrderChecks(job.id) }, job);
       return res.send(page({ title: 'My day', tab: 'me', person: me(req), flash: takeFlash(req, res), body, sub: me(req).name }).value);
     }
     const undoId = Number(readCookie(req, 'hub_undo')) || null;
     if (undoId) setCookie(res, 'hub_undo', '', 0);
     const undoStep = undoId ? all.steps.find((s) => s.id === undoId && s.done_at) : undefined;
-    const body = myDayPage({ person: me(req), today: today(), jobs: all.jobs, steps: all.steps, message, types, issues: issues.filter((i) => i.responsible === me(req).id || i.raised_by === me(req).id), files: await loadCurrentFiles(), undo: undoStep, saturdays: (await loadRules()).saturday_working === 1 });
+    const body = myDayPage({ person: me(req), today: today(), jobs: all.jobs, steps: all.steps, message, types, issues: issues.filter((i) => i.responsible === me(req).id || i.raised_by === me(req).id), files: await loadCurrentFiles(), orderChecks: await loadOrderChecks(), undo: undoStep, saturdays: (await loadRules()).saturday_working === 1 });
     res.send(page({ title: 'My day', tab: 'me', person: me(req), flash: takeFlash(req, res), body, sub: me(req).name }).value);
   });
 
@@ -419,7 +421,7 @@ export function routes(): express.Router {
     const [materials, allMaterials, orders, stockItems, onHand] = await Promise.all([loadMaterials(id), loadMaterials(), loadOrders({ open: true }), loadItems({ activeOnly: true }), loadOnHand()]);
     const factoryDate = data.steps.find((s) => s.kind === 'factory' && !s.label)?.start_date ?? null;
     const body = jobPage({ person: me(req), today: b.t, ...data, list, history, decisions, templates, responsible, peopleNames: people.rows.map((p) => p.name), suggestionsPanel,
-      issues, issueTypes, fromFlag: fromFlag ? { id: fromFlag.id, note: fromFlag.note } : null,
+      issues, issueTypes, fromFlag: fromFlag ? { id: fromFlag.id, note: fromFlag.note } : null, orderChecks: await loadOrderChecks(id),
       fileSeen: me(req).role === 'editor' ? { seen: await loadFileSeen(id), expect: siteLinks.filter((l) => !l.revoked_at).map((l) => ({ id: l.person_id, name: l.person_name })) } : undefined,
       site: { jobId: id, person: me(req), logs: siteLogs, links: siteLinks, appUrl: config.appUrl, installers, install: data.steps.find((s) => s.kind === 'install' && !s.label) },
       materials: { jobId: id, person: me(req), lines: materials, orders, items: stockItems, readiness: readiness(materials, orders, id), factoryDate, onHand, allocated: allocatedByItem(allMaterials) } });
@@ -826,6 +828,19 @@ export function routes(): express.Router {
     const s = (await pool.query(`select job_id, kind, label from steps where id = $1`, [id])).rows[0];
     if (!s || !asksOnDone(s)) throw new UserError('Photos go on the Install cabinets step.');
     await addPhotos(req, res, { table: 'step_photos', id, personId: me(req).id, back: `/jobs/${s.job_id}#s-${id}`, flash });
+  });
+
+  // Materials ordered, part by part (George, 3 Dec 2026): Ordered, N/A, or back to still to order. The step follows.
+  r.post('/jobs/:id/order-parts', doer, async (req, res) => {
+    const id = idParam(req);
+    const part = req.body.part;
+    const state = String(req.body.state ?? '');
+    if (!isOrderPart(part) || !['ordered', 'na', 'todo'].includes(state)) throw new UserError('Pick Ordered or N/A for one of the orders.');
+    if (!(await pool.query('select 1 from jobs where id = $1', [id])).rowCount) throw new UserError("That job isn't in the hub.");
+    const r2 = await withPerson(me(req).id, (db) => setOrderPart(db, id, part, state as 'ordered' | 'na' | 'todo'));
+    const label = ORDER_PARTS.find((p) => p.key === part)!.label;
+    flash(res, `${label}: ${state === 'ordered' ? 'ordered' : state === 'na' ? 'N/A on this job' : 'back to still to order'}.${r2.changed ? (r2.stepDone ? ' Every order is settled, so Materials ordered is ticked.' : ' Materials ordered is unticked.') : ''}`);
+    res.redirect(backTo(req, `/jobs/${id}#steps`));
   });
 
   // Pin a date (George, 7 Nov 2026): a promise. Shift, squeeze, drags and the job buttons leave it alone.

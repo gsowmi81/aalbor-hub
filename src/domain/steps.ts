@@ -236,3 +236,18 @@ export function siteStartFromJobNumber(jobNumber: string): Iso | null {
 
 /** What happened on a rework or a flag: room for a site manager's list (George, 27 Nov 2026; it was 200, and three notes were cut off). */
 export const NOTE_MAX = 1000;
+
+/**
+ * Materials ordered is a checklist (George, 3 Dec 2026): the orders go to different suppliers. Each part is
+ * ordered, or not needed on this job (N/A); the step is ticked when all of them are settled.
+ */
+export const ORDER_PARTS = [
+  { key: 'board', label: 'Board' },
+  { key: 'edge_tape', label: 'Edge tape' },
+  { key: 'hinges', label: 'Hinges' },
+  { key: 'runners', label: 'Runners' },
+  { key: 'handles', label: 'Handles' },
+  { key: 'special_hardware', label: 'Special hardware' },
+] as const;
+export type OrderPart = (typeof ORDER_PARTS)[number]['key'];
+export const isOrderPart = (v: unknown): v is OrderPart => ORDER_PARTS.some((p) => p.key === v);

@@ -146,7 +146,7 @@ export async function loadJobHistory(jobId: number, limit = 40): Promise<LogEntr
   return (await pool.query(
     `select table_name, record_id, action, person_name, changed_at, before, after, suggestion_id::int as suggestion_id from change_log
      where (table_name = 'jobs' and record_id = $1)
-        or (table_name in ('steps', 'rework', 'job_files') and coalesce(after->>'job_id', before->>'job_id') = $1)
+        or (table_name in ('steps', 'rework', 'job_files', 'order_checks') and coalesce(after->>'job_id', before->>'job_id') = $1)
      order by id desc limit $2`,
     [String(jobId), limit],
   )).rows;
@@ -284,4 +284,14 @@ export async function loadResponsible(personId: number): Promise<Map<number, Res
     `select r.rework_id, r.responsible, r.note, r.set_at, p.name as set_by_name
        from rework_responsible r left join people p on p.id = r.set_by`)).rows as Responsible[]);
   return new Map(rows.map((r) => [r.rework_id, r]));
+}
+
+// ---------- Materials ordered, part by part (George, 3 Dec 2026) ----------
+
+export interface OrderCheck { job_id: number; part: string; state: 'ordered' | 'na'; set_by_name: string | null; set_at: string }
+
+/** The settled parts of Materials ordered, for one job or every job. A part with no row is still to order. */
+export async function loadOrderChecks(jobId?: number): Promise<OrderCheck[]> {
+  return (await pool.query(`select c.job_id, c.part, c.state, p.name as set_by_name, c.set_at from order_checks c left join people p on p.id = c.set_by
+    ${jobId ? 'where c.job_id = $1' : ''} order by c.job_id, c.id`, jobId ? [jobId] : [])).rows;
 }

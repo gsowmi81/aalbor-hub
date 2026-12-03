@@ -1784,6 +1784,78 @@ describe('round five (George, 2 Dec 2026)', () => {
     });
   });
 
+  describe('Materials ordered as a checklist (George, 3 Dec 2026)', () => {
+    let job = 0; let step = 0;
+    const state = async () => ({
+      parts: Object.fromEntries((await pool.query('select part, state from order_checks where job_id = $1', [job])).rows.map((r) => [r.part, r.state])),
+      done: (await one('select done_at is not null as done, done_by from steps where id = $1', [step])),
+    });
+    it('each order is ticked or marked N/A, and the step ticks itself when all six are settled', async () => {
+      await withSystem(async (db) => {
+        job = (await db.query(`select j.id from jobs j join steps s on s.job_id = j.id and s.kind = 'materials_ordered' and s.label = '' and not s.not_needed where j.status = 'live' order by j.id limit 1`)).rows[0].id;
+        step = (await db.query(`update steps set done_at = null where job_id = $1 and kind = 'materials_ordered' and label = '' returning id`, [job])).rows[0].id;
+        await db.query('delete from order_checks where job_id = $1', [job]);
+      });
+      const page = (await req('GET', `/jobs/${job}`, 'Christine')).text;
+      for (const label of ['Board', 'Edge tape', 'Hinges', 'Runners', 'Handles', 'Special hardware']) expect(page).toContain(`<strong>${label}</strong>`);
+      expect(page).toContain(`action="/jobs/${job}/order-parts"`);
+      expect(page).toContain('0 of 6 settled');
+      // Viewers see the list and can't change it.
+      expect((await req('GET', `/jobs/${job}`, 'Angela')).text).not.toContain(`action="/jobs/${job}/order-parts"`);
+      expect((await req('POST', `/jobs/${job}/order-parts`, 'Angela', { part: 'board', state: 'ordered' })).status).toBe(403);
+      expect((await req('POST', `/jobs/${job}/order-parts`, 'Christine', { part: 'worktops', state: 'ordered' })).flash).toContain('Pick Ordered or N/A');
+      for (const part of ['board', 'edge_tape', 'hinges', 'runners']) await req('POST', `/jobs/${job}/order-parts`, 'Christine', { part, state: 'ordered' });
+      const five = await req('POST', `/jobs/${job}/order-parts`, 'Christine', { part: 'handles', state: 'na', back: `/jobs/${job}#s-${step}` });
+      expect(five.location).toBe(`/jobs/${job}#s-${step}`);
+      expect((await state()).done.done).toBe(false);
+      expect((await req('GET', '/me', 'Christine')).text).toContain('5 of 6 ordered or N/A · still to order: Special hardware');
+      const last = await req('POST', `/jobs/${job}/order-parts`, 'Christine', { part: 'special_hardware', state: 'na' });
+      expect(last.flash).toBe('Special hardware: N/A on this job. Every order is settled, so Materials ordered is ticked.');
+      expect(await state()).toEqual({ parts: { board: 'ordered', edge_tape: 'ordered', hinges: 'ordered', runners: 'ordered', handles: 'na', special_hardware: 'na' }, done: { done: true, done_by: ids.Christine } });
+      const hist = (await req('GET', `/jobs/${job}`, 'Christine')).text;
+      expect(hist).toContain('Materials ordered: Handles marked N/A');
+      expect(hist).toContain('Materials ordered: Board ordered');
+      expect(hist).toContain('6 of 6 settled');
+    });
+
+    it('undoing one order unticks the step; the step itself can\'t be unticked while every order is settled', async () => {
+      const blocked = await req('POST', `/steps/${step}/done`, 'Christine', { done: '0', back: `/jobs/${job}` });
+      expect(blocked.flash).toContain('Undo the one that is wrong under Materials ordered');
+      expect((await state()).done.done).toBe(true);
+      const undo = await req('POST', `/jobs/${job}/order-parts`, 'Christine', { part: 'hinges', state: 'todo' });
+      expect(undo.flash).toBe('Hinges: back to still to order. Materials ordered is unticked.');
+      const s = await state();
+      expect([s.done.done, s.parts.hinges]).toEqual([false, undefined]);
+      expect((await req('GET', `/jobs/${job}`, 'Christine')).text).toContain('Materials ordered: Hinges back to still to order');
+    });
+
+    it('ticking the step itself, from anywhere, marks the orders still open as ordered and keeps the N/As', async () => {
+      await req('POST', `/steps/${step}/done`, 'Phil', { done: '1' });
+      const s = await state();
+      expect(s.done).toEqual({ done: true, done_by: ids.Phil });
+      expect(s.parts).toEqual({ board: 'ordered', edge_tape: 'ordered', hinges: 'ordered', runners: 'ordered', handles: 'na', special_hardware: 'na' });
+      // A step ticked with no parts on record (before the checklist) reads as everything ordered, and marking one N/A keeps the tick.
+      const old = await withSystem(async (db) => {
+        const o = (await db.query(`select s.id, s.job_id from steps s join jobs j on j.id = s.job_id where j.status = 'live' and s.kind = 'materials_ordered' and s.label = '' and not s.not_needed and s.job_id <> $1 limit 1`, [job])).rows[0];
+        await db.query('update steps set done_at = now() where id = $1', [o.id]);
+        await db.query('delete from order_checks where job_id = $1', [o.job_id]);
+        return o;
+      });
+      expect((await req('GET', `/jobs/${old.job_id}`, 'Christine')).text).toContain('6 of 6 settled');
+      await req('POST', `/jobs/${old.job_id}/order-parts`, 'Christine', { part: 'handles', state: 'na' });
+      expect((await one('select done_at is not null as done from steps where id = $1', [old.id])).done).toBe(true);
+      expect((await one(`select count(*)::int as n, count(*) filter (where state = 'na')::int as na from order_checks where job_id = $1`, [old.job_id]))).toEqual({ n: 6, na: 1 });
+    });
+
+    it('the strip on a job shows every section', async () => {
+      const page = (await req('GET', `/jobs/${job}`, 'Christine')).text;
+      for (const sec of ['steps', 'materials', 'files', 'flags', 'site', 'tasks', 'rework', 'details', 'history']) expect(page).toContain(`data-section="${sec}"`);
+      const css = (await fetch(`${base}/static/hub.css`).then((r) => r.text())).split('\n').find((l) => l.startsWith('.jobnav {'))!;
+      expect(css).toContain('flex-wrap: wrap');
+      expect(css).not.toContain('overflow-x');
+    });
+  });
+
   describe('photos: twelve in one go, one at a time, more after', () => {
     it('a flag takes twelve photos in one send and refuses thirteen', async () => {
       const job = await liveJob();

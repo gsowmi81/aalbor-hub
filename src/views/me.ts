@@ -11,6 +11,7 @@ import { fileLink } from './files.js';
 import { can, Person } from '../web/auth.js';
 import { flagForm, issueItem } from './issues.js';
 import { asksOnDone, installDoneForm, installSummary } from './install.js';
+import { orderProgress } from './orderparts.js';
 
 export interface MyDayData {
   person: Person;
@@ -29,6 +30,8 @@ export interface MyDayData {
   undo?: StepRow;
   /** Saturdays are working days (Settings → Capacity): "later this week" runs to Saturday. */
   saturdays?: boolean;
+  /** The settled parts of Materials ordered, every job (George, 3 Dec 2026). */
+  orderChecks?: import('../db/queries.js').OrderCheck[];
 }
 
 /** Is this step one of mine: in an area I work in, or with my name on it. */
@@ -51,6 +54,7 @@ function stepRow(s: StepRow, j: FullJob, d: MyDayData, back: string, late: boole
       <div class="me-step">${s.kind === 'rework' ? html`<span style="color:var(--rw);font-weight:700">Rework · </span>` : ''}${stepLabel(s)}${s.owner && s.owner !== KINDS[s.kind].owner ? html` <span class="muted small">· ${s.owner}</span>` : ''}</div>
       <div class="muted small">${s.start_date ? fmtRange(s.start_date, s.end_date) : 'No date yet'}${s.done_at ? ' · done' : over ? html` · <span class="nodate">${late ? 'overdue' : 'running late'}</span>` : ''}${s.start_date && !s.confirmed && !s.done_at ? ' · provisional' : ''}${s.pinned ? ' · pinned' : ''}</div>
       ${showJob ? html`<div class="me-files">${(d.files?.get(j.id) ?? []).map((f) => fileLink(f))}${j.drawings_url ? html`<a class="small" href="${j.drawings_url}" target="_blank" rel="noopener">Drawings folder ↗</a>` : ''}</div>` : ''}
+      ${s.kind === 'materials_ordered' && !s.label && !s.done_at ? html`<a class="small" href="/jobs/${j.id}#s-${s.id}">${orderProgress((d.orderChecks ?? []).filter((c) => c.job_id === j.id))}</a>` : ''}
       ${installSummary(s, d.stepPhotos?.get(s.id) ?? [], can(d.person, 'doer') ? { back } : undefined)}
     </div>
     ${canTick ? html`<div class="me-acts">${done}${flagForm({ jobId: j.id, stepId: s.id, types: d.types, back, label: 'Flag' })}</div>` : ''}

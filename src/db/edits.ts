@@ -4,7 +4,7 @@
 import type { Db } from './pool.js';
 import { syncStepSet } from './queries.js';
 import type { Iso } from '../domain/dates.js';
-import { FLOW, KINDS, StepKind } from '../domain/steps.js';
+import { FLOW, KINDS, ORDER_PARTS, OrderPart, StepKind } from '../domain/steps.js';
 
 /** A mistake in what someone typed (or the bot sent). Shown back to them, not logged as a fault. */
 export class UserError extends Error {}
@@ -33,7 +33,34 @@ export async function setStepDone(db: Db, stepId: number, done: boolean, answers
     await db.query(`update steps set done_at = ${done ? 'coalesce(done_at, now())' : 'null'}, gaps_adjusted = $2, site_clean = $3 where id = $1`, [stepId, done ? answers.gaps_adjusted : null, done ? answers.site_clean : null]);
     return;
   }
+  // Materials ordered is the sum of its parts (George, 3 Dec 2026). Ticking the step says everything is ordered, so
+  // the parts still open are marked ordered with it. It can't be unticked while every part is settled: undo a part.
+  const mo = (await db.query(`select job_id from steps where id = $1 and kind = 'materials_ordered' and label = ''`, [stepId])).rows[0];
+  if (mo && !done && (await orderPartsSettled(db, mo.job_id))) throw new UserError('Every order on this job is ticked or N/A. Undo the one that is wrong under Materials ordered, and the step unticks itself.');
   await db.query(`update steps set done_at = ${done ? 'coalesce(done_at, now())' : 'null'}${done ? '' : ', gaps_adjusted = null, site_clean = null'} where id = $1`, [stepId]);
+  if (mo && done) {
+    await db.query(`insert into order_checks (job_id, part, state) select $1, p, 'ordered' from unnest($2::text[]) as p on conflict (job_id, part) do nothing`, [mo.job_id, ORDER_PARTS.map((p) => p.key)]);
+  }
+}
+
+async function orderPartsSettled(db: Db, jobId: number): Promise<boolean> {
+  return (await db.query('select count(*)::int as n from order_checks where job_id = $1', [jobId])).rows[0].n >= ORDER_PARTS.length;
+}
+
+/**
+ * One part of Materials ordered: ordered, N/A, or back to still to order (George, 3 Dec 2026). The step follows:
+ * ticked once every part is settled, unticked when one is reopened. Returns whether the step is now ticked.
+ */
+export async function setOrderPart(db: Db, jobId: number, part: OrderPart, state: 'ordered' | 'na' | 'todo'): Promise<{ stepDone: boolean; changed: boolean }> {
+  const step = (await db.query(`select id, done_at from steps where job_id = $1 and kind = 'materials_ordered' and label = '' and not not_needed`, [jobId])).rows[0];
+  // A step ticked without its parts on record (before the checklist, or by an import) had everything ordered.
+  if (step?.done_at) await db.query(`insert into order_checks (job_id, part, state) select $1, p, 'ordered' from unnest($2::text[]) as p on conflict (job_id, part) do nothing`, [jobId, ORDER_PARTS.map((p) => p.key)]);
+  if (state === 'todo') await db.query('delete from order_checks where job_id = $1 and part = $2', [jobId, part]);
+  else await db.query(`insert into order_checks (job_id, part, state) values ($1, $2, $3) on conflict (job_id, part) do update set state = excluded.state, set_at = now() where order_checks.state <> excluded.state`, [jobId, part, state]);
+  const settled = await orderPartsSettled(db, jobId);
+  if (!step) return { stepDone: false, changed: false };
+  if (settled !== !!step.done_at) await db.query(`update steps set done_at = ${settled ? 'now()' : 'null'} where id = $1`, [step.id]);
+  return { stepDone: settled, changed: settled !== !!step.done_at };
 }
 
 export async function setJobStatus(db: Db, jobId: number, status: string): Promise<void> {

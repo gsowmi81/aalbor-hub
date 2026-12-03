@@ -46,6 +46,7 @@ migrations/016_saturday.sql Saturdays as working days: settings.saturday_working
 migrations/015_site.sql     the site link and the site log: people.link_only, sessions.job_id, steps.site_finished_at/_by, site_links, site_logs (logged) + site_log_photos (guarded), the "Missing on site" flag type
 migrations/018_round_four.sql round four: Doers no longer raise rework (hub_guard), steps.not_needed, the "Rework needed" flag kind, areas and flag owners, street addresses out of two rework notes
 migrations/019_round_five.sql round five: visits + visit_weeks (who opens what; system only, hub_visits_guard), site_links.shared_at
+migrations/020_order_checks.sql Materials ordered as a checklist: order_checks (its own guard, logged), backfilled as ordered for steps already ticked
 migrations/013_stock.sql    stock: stock_items (the 183 Notion lines), code_aliases, stock_moves (the ledger, with the 7 Jul 2026 stocktake as the opening balance), offcuts,
                             job_materials, orders; people.can_stock; app_settings.tv_token (the factory TV link key)
 src/config.ts               every setting, from the environment
@@ -158,6 +159,11 @@ From a read-only usage review of the live data (8 Nov to 1 Dec: Christine made 8
 - **Attention.** **Sites coming up** (`siteWatch()`; in `board()` so the tab counts the jobs with something missing): each install starting within seven days with its warnings (no production plans, no installer named, link not sent, link or plans not opened from the working day before). **Ready to close** at the bottom for Editors, not counted: jobs with every step done (Mark complete, now honouring `back`) and rework with every item ticked (the close form with 0 hours and $0 filled in).
 - **Catch-up** (`/catch-up`, Editors; from Attention and More): every step on a live job dated today or earlier and not ticked, by job number, a tick box each, one Save. An install ticked there goes to the site manager to confirm.
 - **Stock ticks the materials steps** (`tickMaterialSteps()` in `web/stock.ts`, after Source, Ordered and In): Materials ordered when no line is short and none is only listed; Materials in (with the email to the factory) when every line is on hand or picked. Only for jobs with materials in the hub; never unticks; a Viewer with the Stock tick can't tick, so it is skipped for them.
+
+Added 3 Dec 2026 before go-live (George's final review):
+
+- **Materials ordered is a checklist** (migration 020; `ORDER_PARTS` in `steps.ts`: board, edge tape, hinges, runners, handles, special hardware; `orderChecklist()` in `views/orderparts.ts`, under the step on the job). `order_checks` holds a row per settled part (`ordered` or `na`); no row means still to order. `POST /jobs/:id/order-parts` (Editors and Doers; `hub_order_checks_guard`, logged, in the job's History) sets Ordered, N/A or back to still to order through `setOrderPart()`, which keeps the step in step: ticked when all six are settled, unticked when one is reopened. `setStepDone()` on the standard Materials ordered step marks the parts still open as ordered (so My day, Catch-up, accepted suggestions and `tickMaterialSteps()` all agree) and refuses to untick while every part is settled ("undo the one that is wrong"). A step ticked with no parts on record (before the checklist, or by an import) reads as all ordered. My day shows the progress line (`orderProgress()`). Not in the spreadsheet or the bot's API.
+- **The job's section strip wraps** (`.jobnav`): it used to scroll sideways with the scrollbar hidden, so Details and History were out of sight on a narrow column.
 
 Not built, for George: switch on the Factory TV (Settings → Factory TV), a full stock count before stock goes live (the balances are 7 Jul 2026), three past cut lists as a dry run, and who runs the order list (Angela has no sign-in).
 

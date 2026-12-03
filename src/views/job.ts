@@ -9,6 +9,8 @@ import type { FullJob, IssueRow, IssueType, JobFile, LogEntry, ReworkFull, Respo
 import { flagForm, issuesPanel } from './issues.js';
 import { asksOnDone, installDoneForm, installSummary } from './install.js';
 import { reworkNext } from './whatsapp.js';
+import { orderChecklist } from './orderparts.js';
+import { ORDER_PARTS } from '../domain/steps.js';
 import { currentFiles, fileKindLabel, fileLink, filesPanel } from './files.js';
 import { materialsPanel, MaterialsView, readinessText } from './materials.js';
 import { siteSection } from './site.js';
@@ -43,6 +45,8 @@ export interface JobPageData {
   fromFlag: { id: number; note: string } | null;
   /** Install photos by step (George, 7 Nov 2026). */
   stepPhotos: Map<number, number[]>;
+  /** The settled parts of Materials ordered (George, 3 Dec 2026). */
+  orderChecks?: import('../db/queries.js').OrderCheck[];
   /** Files on the job, every version (George, 7 Nov 2026). */
   files: JobFile[];
   /** Who has opened each file, and the installers on a link who should (George, 2 Dec 2026). */
@@ -147,7 +151,8 @@ function stepRow(s: Step, d: JobPageData, std: Step[]): Html {
     </div></details>` : '';
   return html`<div class="${cls}" id="s-${s.id}">${tickBtn}
     <div class="st-main"><div class="st-top"><strong>${stepLabel(s)}</strong><span class="muted small">${s.owner || KINDS[s.kind].owner}</span></div>
-      <div class="st-when">${dateEl}${pills}${pin}${flag}${change}</div>${installSummary(s, d.stepPhotos.get(s.id) ?? [], can(d.person, 'doer') ? { back } : undefined)}</div>
+      <div class="st-when">${dateEl}${pills}${pin}${flag}${change}</div>${installSummary(s, d.stepPhotos.get(s.id) ?? [], can(d.person, 'doer') ? { back } : undefined)}
+      ${s.kind === 'materials_ordered' && !s.label ? orderChecklist({ jobId: job.id, checks: d.orderChecks ?? [], person, back: `/jobs/${job.id}#s-${s.id}`, done: on }) : ''}</div>
   </div>`;
 }
 
@@ -489,6 +494,11 @@ export function describe(e: LogEntry, stepName: (id: string) => string): string 
     const f = (e.after ?? e.before ?? {}) as { kind?: string; version?: number; name?: string; note?: string };
     const label = `${fileKindLabel(f.kind ?? '')} v${f.version ?? '?'}: ${f.name ?? 'a file'}${f.note ? ` (${f.note})` : ''}`;
     return e.action === 'insert' ? `File added, ${label}` : e.action === 'delete' ? `File removed, ${label}` : `File changed, ${label}`;
+  }
+  if (e.table_name === 'order_checks') {
+    const c = (e.after ?? e.before ?? {}) as { part?: string; state?: string };
+    const label = ORDER_PARTS.find((p) => p.key === c.part)?.label ?? 'A part';
+    return e.action === 'delete' ? `Materials ordered: ${label} back to still to order` : `Materials ordered: ${label} ${c.state === 'na' ? 'marked N/A' : 'ordered'}`;
   }
   const what = e.table_name === 'jobs' ? 'Job' : e.table_name === 'rework' ? 'Rework' : stepName(e.record_id);
   if (e.action === 'insert') return `${what} added`;
